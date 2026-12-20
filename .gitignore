@@ -1,0 +1,6 @@
+/target/
+/.khermes-ipc/
+/.aws/
+/.env
+/.env.*
+/.khermes/
