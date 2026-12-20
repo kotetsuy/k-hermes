@@ -46,6 +46,16 @@ allowed_roots = ["~/projects", "~/llama.cpp"]
 
 登録した親ディレクトリとその配下を自動で許可する。Host に渡すのは起動時のディレクトリだけ。ホーム全体、通信先や Host 本体を含むフォルダなどは登録できない。MCP の `host_task` に `workspace` を渡す必要はない。書き込みと GPU を毎回確認したい場合は `[permissions]` の `workspace_write` と `gpu` を `"ask"` に変更する。
 
+## Mac での Xcode ビルドと iPhone へのインストール
+
+標準の場所にある `/Applications/Xcode.app` を使う。`~/.config/khermes/khermes.toml` の既存の `[permissions]` に `xcode = "ask"` を追加し、Host とチャットを再起動する。未指定または `"deny"` では無効。`"allow"` は指定できない。
+
+プロジェクトのフォルダで起動したチャットに「Host の xcode ツールでスキームを確認し、接続中の iPhone 向けにビルドして」と依頼する。転送する場合はインストールも明示する。新しい `host_task` で `capabilities` に `workspace_write` と `xcode` を指定する。フォルダの許可とは別に、継続時も毎回 Host 端末で内容を確認して 60 秒以内に `approve <ID>` を入力する。
+
+**承認は依頼全体に適用される。** 専用ツールは通常の `run` の隔離対象外で、Xcode とプロジェクトのビルドスクリプトが Mac のユーザー権限で動く。作業先の外のファイル、ネットワーク、署名情報、実機にアクセスできる。信頼できるプロジェクトと依頼だけを承認する。
+
+専用ツールはバージョン確認、端末一覧、プロジェクトまたはワークスペースのスキーム一覧、iOS の Debug ビルド、指定端末へのアプリのインストールに対応する。標準の出力先は `.kh-derived/Build/Products/Debug-iphoneos/`。プロジェクトに署名チームが未設定の場合は、依頼文で「今回のビルドは team に ABCD123456 を指定」と伝える（実際の 10 桁のチーム ID に置き換える）。専用ツールは build のときだけ `DEVELOPMENT_TEAM` を渡す。プロジェクトファイルの編集やプロファイルの新規登録は行わない。署名証明書、プロビジョニング、iPhone のペアリング、開発者モードは Xcode と端末側で設定しておく。
+
 ## 固定ワークスペースでの起動（従来方式）
 
 必要なソフトウェアは上記と同じ。以下は `~/k-hermes` に配置した場合の例。別の場所に置く場合は [khermes.workspace.toml](khermes.workspace.toml) の `workspace.roots` を変更する。

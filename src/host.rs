@@ -148,6 +148,9 @@ impl Queue {
             "queued" if matches!(t.approval,"allowlist"|"workspace_policy") => start(t, &mut self.child, &mut self.run)?,
             "queued"=>{
                 t.transition("awaiting_approval");
+                if t.job.as_ref().is_some_and(|job|job.xcode) {
+                    eprintln!("警告: Xcode は隔離外で動作します。ビルドスクリプトは Mac のユーザー権限で実行され、ネットワーク、署名、実機へのインストールが可能です。信頼するプロジェクトと依頼だけ承認してください。");
+                }
                 eprintln!("Within 60s enter approve {} or deny {}",t.id,t.id);
             }
             "awaiting_approval"=>{

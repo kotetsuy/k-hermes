@@ -14,6 +14,8 @@ mode = "current_directory"
 allowed_roots = []
 
 [permissions]
+# macOS only. Native Xcode runs outside the workspace sandbox.
+# xcode = "ask"
 workspace_read = "allow"
 workspace_write = "allow"
 gpu = "allow"

@@ -10,6 +10,7 @@ pub struct Settings {
     read: String,
     write: String,
     gpu: String,
+    xcode: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -20,6 +21,7 @@ pub struct Job {
     pub prompt: String,
     pub write: bool,
     pub gpu: bool,
+    pub xcode: bool,
     pub parent: Option<String>,
     pub context: String,
     pub manual: bool,
@@ -63,11 +65,13 @@ impl Settings {
         for (key,value) in perms {
             match key.as_str() {
                 "workspace_read" | "workspace_write" | "gpu" if matches!(value.as_str(),Some("allow"|"ask"|"deny")) => (),
+                "xcode" if value=="ask" || value=="deny" => (),
                 "network" | "sudo" | "package_install" if value=="deny" => (),
                 _ => return Err(bad()),
             }
         }
         let get = |k:&str| perms.get(k).and_then(Value::as_str).unwrap_or("deny").to_owned();
+        s.xcode = cfg!(target_os="macos") && get("xcode")=="ask";
         s.read = get("workspace_read");
         s.write = get("workspace_write");
         s.gpu = if cfg!(target_os="linux") { get("gpu") } else { "deny".into() };
@@ -78,7 +82,7 @@ impl Settings {
         json!({"mode":if self.registry.is_some() {"current_directory"} else {"fixed"},
             "workspaces":self.roots.keys().collect::<Vec<_>>(),
             "permissions":{"workspace_read":self.read,"workspace_write":self.write,
-                "gpu":self.gpu,"network":"deny","sudo":"deny"}})
+                "xcode":if self.xcode {"ask"} else {"deny"},"gpu":self.gpu,"network":"deny","sudo":"deny"}})
     }
 
     pub fn validate_paths(&mut self, ipc: &Path) -> io::Result<()> {
@@ -102,17 +106,22 @@ impl Settings {
         let identity=Identity::read(root).map_err(|_|"workspace changed")?;
         let name=root.file_name().and_then(|n|n.to_str()).ok_or("invalid directory name")?;
         let mut write = false;
+        let mut xcode = false;
         let mut gpu = false;
         if let Some(value) = args.get("capabilities") {
             for cap in value.as_array().ok_or("invalid capabilities")? {
                 match cap.as_str() {
                     Some("workspace_write") if !write => write=true,
+                    Some("xcode") if !xcode => xcode=true,
                     Some("gpu") if !gpu => gpu=true,
                     _ => return Err("unsupported or duplicate capability"),
                 }
             }
         }
-        let mut manual = false;
+        if xcode && (!self.xcode || !write) {
+            return Err("Xcode requires macOS, permissions.xcode=ask and workspace_write");
+        }
+        let mut manual = xcode;
         for (requested,rule) in [(true,&self.read),(write,&self.write),(gpu,&self.gpu)] {
             if requested {
                 match rule.as_str() {
@@ -122,7 +131,7 @@ impl Settings {
                 }
             }
         }
-        Ok(Job {workspace:name.into(),root:root.to_owned(),identity,prompt:prompt(args)?,write,gpu,
+        Ok(Job {workspace:name.into(),root:root.to_owned(),identity,prompt:prompt(args)?,write,gpu,xcode,
             manual,parent:None,context:String::new()})
     }
 }
@@ -139,7 +148,7 @@ pub fn prompt(args:&Value) -> Result<String,&'static str> {
 impl Job {
     pub fn view(&self) -> Value {
         json!({"workspace":self.workspace,"directory":self.root,"task":self.prompt,"workspace_write":self.write,
-            "gpu":self.gpu,"parent_task_id":self.parent})
+            "xcode":self.xcode,"gpu":self.gpu,"parent_task_id":self.parent})
     }
 
     pub fn check_root(&self) -> io::Result<()> {
@@ -148,4 +157,23 @@ impl Job {
         }
         Ok(())
     }
+}
+
+#[cfg(all(test, target_os="macos"))]
+#[test]
+fn xcode_requires_explicit_policy_write_and_manual_approval() {
+    let root = std::env::current_dir().unwrap();
+    let mut config = json!({"workspace":{"roots":[root]},
+        "permissions":{"workspace_read":"allow","workspace_write":"allow"}});
+    let mut args = json!({"workspace":root.file_name().unwrap().to_str().unwrap(),
+        "task":"build","capabilities":["workspace_write","xcode"]});
+    assert!(Settings::parse(&config).unwrap().new_job(&args,None).is_err());
+    config["permissions"]["xcode"]=json!("allow");
+    assert!(Settings::parse(&config).is_err());
+    config["permissions"]["xcode"]=json!("ask");
+    let settings=Settings::parse(&config).unwrap();
+    let job=settings.new_job(&args,None).unwrap();
+    assert!(job.manual && job.xcode);
+    args["capabilities"]=json!(["xcode"]);
+    assert!(settings.new_job(&args,None).is_err());
 }

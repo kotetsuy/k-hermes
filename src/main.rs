@@ -1,3 +1,5 @@
+#[cfg(target_os="macos")]
+mod xcode;
 mod directory;
 mod executor;
 mod jobs;
