@@ -1,17 +1,25 @@
 # K-Hermes 0.2.0
 
-Linux 用の Codex 拡張。普段の Codex CLI から、実機の Host に自然言語で作業を依頼できる。Host は独立した Codex を起動し、作業用の MCP ツールを通じてコマンドを実行する。既存の CPU・HIP 固定試験も同じキューで動く。
+Linux と macOS に対応する Codex 拡張。普段の Codex CLI から、実機の Host に自然言語で作業を依頼できる。Host は独立した Codex を起動し、作業用の MCP ツールを通じてコマンドを実行する。既存の CPU・HIP 固定試験も同じキューで動く。
 
 ## 起動したフォルダを作業先にする
 
-Linux 用。Codex CLI にログインし、Rust 1.89 以降、Python 3.11 以降と `/usr/bin/bwrap` を用意する。
+共通の前提はログイン済みの Codex CLI と Rust 1.89 以降。OS ごとに以下も用意する。
+
+| OS | 設定の読み込み | 作業コマンドの実行 |
+| --- | --- | --- |
+| macOS | Homebrew の Python 3.11 以降（`brew install python`） | `/usr/bin/sandbox-exec` と Command Line Tools（`xcode-select --install`） |
+| Linux | Python 3.11 以降（`/usr/bin/python3`） | Bubblewrap（`/usr/bin/bwrap`） |
+
+macOS では `/opt/homebrew/bin/python3`、`/usr/local/bin/python3` の順に探す。標準の Python は使わない。CPU 試験、作業依頼、継続、承認は両 OS で利用できる。HIP 試験と GPU 権限は Linux の ROCm 環境専用。macOS では共通設定の GPU 許可を無効にし、HIP の依頼を拒否する。
 
 **端末 A** で最初にインストールし、Host を起動しておく。
 
 ```bash
 cd ~/k-hermes
 sh install.sh
-khermes host
+export PATH="$HOME/.local/bin:$PATH"
+khermes sandbox-check . && khermes host
 ```
 
 ビルド済みの場合は `sh install.sh --prebuilt` を使える。実行ファイルは `~/.local/bin/khermes`、設定は `~/.config/khermes/khermes.toml`、通信先は `~/.local/state/khermes/bridge`。インストール時に既存の設定は上書きしない。コマンドが見つからない場合は `export PATH="$HOME/.local/bin:$PATH"` を実行する。
@@ -26,7 +34,7 @@ khermes
 
 初回は端末 A の絶対パスを確認し、120 秒以内に表示された `allow <ID>` または `deny <ID>` を入力する。承認後、端末 B の Codex に「このフォルダ直下に hello.txt を作り、K-Hermes と書いて」と依頼すると、保存先は `~/projects/sample/hello.txt` になる。別のプロジェクトではそのフォルダに移動して新たに `khermes` を起動する。Host の再起動は不要。
 
-**承認の範囲**　[初期設定](khermes.current.toml) では、フォルダを許可すると、その中の読み取り、書き込み（削除を含む）、GPU を使う依頼を Host が自動承認する。作業範囲にはサブフォルダも含まれる。フォルダの登録は起動した Host の終了時まで有効。子フォルダを別の作業先として開く場合は、そのフォルダを新たに登録する。Host を終了するには Ctrl+D を押す。ネットワーク分離は Host Codex が実行する作業コマンドに適用され、モデルへの送信は含まれない。
+**承認の範囲**　[初期設定](khermes.current.toml) では、フォルダを許可すると、その中の読み取り、書き込み（削除を含む）、Linux での GPU を使う依頼を Host が自動承認する。作業範囲にはサブフォルダも含まれる。フォルダの登録は起動した Host の終了時まで有効。子フォルダを別の作業先として開く場合は、そのフォルダを新たに登録する。Host を終了するには Ctrl+D を押す。ネットワーク分離は Host Codex が実行する作業コマンドに適用され、モデルへの送信は含まれない。
 
 よく使うプロジェクトで初回確認も省く場合は、設定ファイルの既存の `[workspace]` 節で `allowed_roots` を変更し、Host を再起動する。指定先は実在するディレクトリに限る。
 
@@ -40,7 +48,7 @@ allowed_roots = ["~/projects", "~/llama.cpp"]
 
 ## 固定ワークスペースでの起動（従来方式）
 
-Rust 1.89 以降、Codex CLI（ログイン済み）、Python 3.11 以降、Linux の `/usr/bin/bwrap` が必要。以下は `~/k-hermes` に配置した場合の例。別の場所に置く場合は [khermes.workspace.toml](khermes.workspace.toml) の `workspace.roots` を変更する。
+必要なソフトウェアは上記と同じ。以下は `~/k-hermes` に配置した場合の例。別の場所に置く場合は [khermes.workspace.toml](khermes.workspace.toml) の `workspace.roots` を変更する。
 
 端末 A で Host を起動する。設定例では専用の作業ディレクトリ `demo` だけを登録する。
 
@@ -59,7 +67,7 @@ cd ~/k-hermes
 ./target/release/khermes chat .khermes/bridge
 ```
 
-`demo` は作業先の選択名で、Host の `/work` がすでに `.khermes/demo` に対応する。成果物は `primes.cpp` のように指定する。書き込み時に `mkdir demo` や `demo/primes.cpp` などの重複を検出すると、そのコマンドを実行せずに修正を促す。これはシェルの引数に直接書かれたパスに対する検査で、スクリプト内部で動的に生成するパスは対象外。
+`demo` は作業先の選択名で、各コマンドは `.khermes/demo` を作業ディレクトリとして開始する。成果物は `primes.cpp` のように指定する。書き込み時に `mkdir demo` や `demo/primes.cpp` などの重複を検出すると、そのコマンドを実行せずに修正を促す。これはシェルの引数に直接書かれたパスに対する検査で、スクリプト内部で動的に生成するパスは対象外。
 
 たとえば次のように依頼する。
 
@@ -83,13 +91,16 @@ cd ~/k-hermes
 
 ### 実行境界
 
-Host Codex の組み込みシェルとサブエージェントを無効にし、専用 MCP の `run` がコマンドごとに [Bubblewrap](https://github.com/containers/bubblewrap) を起動する。コマンドは `/work` に対象ディレクトリをマウントし、`/usr`、ROCm 等を読み取り専用で使う。`/tmp` は毎回空になる。外部ネットワークは分離し、GPU を要求した場合だけ KFD、レンダーノード、読み取り専用の sysfs を追加する。隔離に失敗した場合に通常のシェルへ切り替える処理はない。
+Host Codex の組み込みシェルとサブエージェントを無効にし、専用 MCP の `run` がコマンドごとに隔離環境を作る。作業ファイルは相対パスで指定し、一時ファイルには `$TMPDIR` を使う。隔離に失敗した場合は実行を中止する。
+
+- Linux では [Bubblewrap](https://github.com/containers/bubblewrap) で対象ディレクトリを `/work` にマウントする。`/tmp` は毎回空になる。ネットワークを分離し、GPU を要求した場合だけ KFD、レンダーノード、読み取り専用の sysfs を追加する。
+- macOS では対象ディレクトリの実パスで `sandbox-exec` を起動する。[プロファイル](src/macos.sb) でネットワークを禁止し、システムと開発ツールの一部、作業先、専用の一時ディレクトリへのアクセスを許可する。作業先への書き込みは権限がある場合に限る。`HOME` と `TMPDIR` は毎回新しい一時ディレクトリを指す。設定用の Homebrew Python は作業コマンドの PATH には含まれない。OS 更新後は `khermes sandbox-check .` で起動を確認する。
 
 承認の単位は依頼全体。許可した範囲で Host Codex が複数の任意コマンドを実行できる。秘密情報、ソケット、共有マウントを含まない専用ディレクトリを使う。書き込み許可には既存ファイルの変更と削除も含まれる。Codex の推論はネットワークを使い、指示やコマンド出力がモデルに送られる。Host と Main は同一 OS ユーザーを想定し、別ユーザーによる隔離、メモリ・ディスク使用量制限、NPU、ネットワーク許可の切り替えは未実装。
 
 ## この環境での動作確認
 
-ビルド済みの Linux x86_64 バイナリをリポジトリのルートから実行する。
+リポジトリのルートで `cargo build --release --locked` を実行後、次のコマンドで確認する。
 
 ```bash
 ./target/release/khermes capabilities
@@ -100,6 +111,8 @@ Host Codex の組み込みシェルとサブエージェントを無効にし、
 `cpu-smoke` は 1 から 100 万までの和が 500000500000 になることを確認する。経過時間はコンパイラの最適化に左右されるため、性能比較には使わない。
 
 `codex-check` は一時的な CODEX_HOME で codex app-server を起動し、モデル一覧と一時スレッドの設定を照合する。期待値は gpt-6.3-astra、readOnly、networkAccess=false、approvalPolicy=never。推論やコマンド実行は依頼せずに終了する。設定が一致しても OS の隔離やアカウントの推論権限は保証できない。
+
+macOS では通常の端末で `cargo test --locked macos_workspace_isolation -- --ignored` を実行すると、作業先の読み書き制限、ループバック通信の遮断、C++ のビルドと実行をまとめて検証できる。
 
 GPU が利用できる Linux 端末での単体試験は次のとおり。
 
@@ -120,7 +133,7 @@ mkdir -p -m 700 .khermes-ipc
 
 CPU だけ自動承認する場合は `--auto-approve cpu-smoke` を使う。HIP は承認待ちになる。機能照会は常に承認不要。未知の名前、重複、ワイルドカードは起動時に拒否する。
 
-設定を保存する場合は次の方法で起動する。`--config` の使用時のみ、TOML の解析に `/usr/bin/python3`（3.11 以上）の標準ライブラリを使う。
+設定を保存する場合は次の方法で起動する。TOML の解析には冒頭の OS 別の Python で標準ライブラリの `tomllib` を使う。
 
 ```bash
 mkdir -p -m 700 .khermes-ipc

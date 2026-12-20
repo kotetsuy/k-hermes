@@ -70,7 +70,7 @@ impl Settings {
         let get = |k:&str| perms.get(k).and_then(Value::as_str).unwrap_or("deny").to_owned();
         s.read = get("workspace_read");
         s.write = get("workspace_write");
-        s.gpu = get("gpu");
+        s.gpu = if cfg!(target_os="linux") { get("gpu") } else { "deny".into() };
         Ok(s)
     }
 

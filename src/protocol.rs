@@ -34,7 +34,7 @@ fn tools(bound:bool) -> Value {
         let mut props=json!({"task":{"type":"string","minLength":1,"maxLength":4096},
             "request_id":id,"timeout_sec":{"type":"integer","minimum":1,"maximum":3600}});
         let key=if name=="host_task" {
-            if !bound {props["workspace"]=json!({"type":"string","description":"Workspace name only. It already maps to /work. Use root-relative paths in task without repeating the workspace name."});}
+            if !bound {props["workspace"]=json!({"type":"string","description":"Workspace name only. It is already the working directory. Use root-relative paths in task without repeating the workspace name."});}
             props["capabilities"]=json!({"type":"array","uniqueItems":true,"items":{"type":"string","enum":["workspace_write","gpu"]}});
             "workspace"
         } else {

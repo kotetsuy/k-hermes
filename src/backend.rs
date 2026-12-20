@@ -1,12 +1,24 @@
 use serde_json::{json, Value};
-use std::{fs::OpenOptions, time::Instant};
+use std::time::Instant;
+#[cfg(target_os="linux")]
+use std::fs::OpenOptions;
 
 pub fn capabilities() -> Value {
+    #[cfg(not(target_os="linux"))]
+    return json!({"os":std::env::consts::OS,"arch":std::env::consts::ARCH,
+        "kfd_read_write":false,"kfd_error":"Linux only","hip":"unavailable",
+        "profiles":["cpu-smoke"],"max_running":1});
+    #[cfg(target_os="linux")]
+    linux_capabilities()
+}
+
+#[cfg(target_os="linux")]
+fn linux_capabilities() -> Value {
     let kfd = OpenOptions::new().read(true).write(true).open("/dev/kfd");
     let hip_available = kfd.is_ok() && std::path::Path::new("/opt/rocm/lib/libamdhip64.so").is_file();
     json!({"os":std::env::consts::OS,"arch":std::env::consts::ARCH,
         "kfd_read_write":kfd.is_ok(),"kfd_error":kfd.err().map(|e|e.to_string()),
-        "hip":if !cfg!(target_os="linux") || !hip_available {
+        "hip":if !hip_available {
             "unavailable"
         } else {"unverified"},
         "profiles":["cpu-smoke","hip-benchmark"],"max_running":1})
@@ -22,6 +34,8 @@ pub fn execute(profile: &str) -> Result<Value,String> {
         }
         #[cfg(target_os="linux")]
         "hip-benchmark" => hip(),
+        #[cfg(not(target_os="linux"))]
+        "hip-benchmark" => Err("HIP requires Linux with ROCm".into()),
         _ => Err("unsupported profile".into())
     }
 }

@@ -34,7 +34,13 @@ impl Policy {
             ["--config", file] => {
                 // Only the optional TOML loader needs Python. Use its isolated
                 // standard library, without importing modules from the project.
-                let output = Command::new("/usr/bin/python3")
+                #[cfg(target_os = "macos")]
+                let python = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3"]
+                    .into_iter().find(|p| std::path::Path::new(p).is_file())
+                    .ok_or_else(|| io::Error::other("Homebrew Python 3.11+ required: brew install python"))?;
+                #[cfg(not(target_os = "macos"))]
+                let python = "/usr/bin/python3";
+                let output = Command::new(python)
                     .args(["-I", "-S", "-c",
                         "import json,sys,tomllib; json.dump(tomllib.load(sys.stdin.buffer),sys.stdout,allow_nan=False)"])
                     .stdin(fs::File::open(file)?)

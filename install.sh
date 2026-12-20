@@ -16,7 +16,11 @@ install -m 755 target/release/khermes "$tmp"
 if [ ! -e "$config/khermes.toml" ] && [ ! -L "$config/khermes.toml" ]; then
     (set -C; cat khermes.current.toml > "$config/khermes.toml")
 fi
-mv -fT "$tmp" "$bin/khermes"
+if [ -d "$bin/khermes" ]; then
+    echo "Destination is a directory: $bin/khermes" >&2
+    exit 1
+fi
+mv -f "$tmp" "$bin/khermes"
 printf 'Installed %s/khermes\nConfig: %s/khermes.toml\n' "$bin" "$config"
 case ":$PATH:" in
     *":$bin:"*) ;;

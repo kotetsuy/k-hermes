@@ -184,7 +184,7 @@ fn workspace_mcp_rejects_duplicate_before_shell_start() {
     let out=mcp.wait_with_output().unwrap();
     let reply:Value=serde_json::from_slice(out.stdout.split(|b| *b==b'\n').nth(1).unwrap()).unwrap();
     assert_eq!(reply["result"]["isError"],true);
-    assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("already mounted at /work"));
+    assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("already the working directory"));
     assert!(!root.join("demo").exists());
     fs::remove_dir_all(&dir).unwrap();
 }

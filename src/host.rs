@@ -105,6 +105,9 @@ impl Queue {
                 let request=args["request_id"].as_str().filter(|s|valid(s)).ok_or("invalid request_id")?;
                 let profile=if job.is_some() {"codex"} else if name=="host_execute" {"cpu-smoke"} else {"hip-benchmark"};
                 if job.is_none() && args["profile"]!=profile {return Err("profile not allowed")}
+                if !cfg!(target_os="linux") && profile=="hip-benchmark" {
+                    return Err("HIP requires Linux with ROCm");
+                }
                 let limit=if job.is_some() {self.policy.timeout} else {self.policy.timeout.min(600)};
                 let timeout=match map.get("timeout_sec") {
                     None => if job.is_some() {limit} else {30.min(limit)},
@@ -239,6 +242,9 @@ impl Drop for Queue {
 }
 
 pub fn serve(dir:&str, mut policy: Policy)->io::Result<()> {
+    // Accept shared configuration files, but only advertise runnable profiles.
+    #[cfg(not(target_os="linux"))]
+    policy.profiles.remove("hip-benchmark");
     policy.jobs.validate_paths(std::path::Path::new(dir))?;
     let session=crate::ipc::Session::start(std::path::Path::new(dir))?;
     let (tx,rx)=mpsc::sync_channel(8);

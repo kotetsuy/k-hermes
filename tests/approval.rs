@@ -31,7 +31,7 @@ fn exercise(options: &[&str], allow_gpu: bool) {
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
     let caps = call("host_capabilities",json!({}));
-    assert_eq!(caps["auto_approve"].as_array().unwrap().len(), if allow_gpu {2} else {1});
+    assert_eq!(caps["auto_approve"].as_array().unwrap().len(), if allow_gpu && cfg!(target_os="linux") {2} else {1});
     assert!(call("host_execute",json!({"request_id":"bad","profile":"cpu-smoke",
         "auto_approve":true}))["error"].is_string());
     let cpu = json!({"request_id":"cpu1","profile":"cpu-smoke"});
@@ -48,7 +48,12 @@ fn exercise(options: &[&str], allow_gpu: bool) {
     }
     assert_eq!(call("host_execute",cpu)["task_id"],task["task_id"]);
     // Never run a hardware benchmark from cargo test.
-    if !allow_gpu {
+    if !cfg!(target_os="linux") {
+        assert_eq!(caps["profiles"],json!(["cpu-smoke"]));
+        assert_eq!(caps["hip"],"unavailable");
+        let gpu = call("host_benchmark",json!({"request_id":"gpu1","profile":"hip-benchmark"}));
+        assert_eq!(gpu["error"],"HIP requires Linux with ROCm");
+    } else if !allow_gpu {
         let gpu = call("host_benchmark",json!({"request_id":"gpu1","profile":"hip-benchmark"}));
         let args = json!({"task_id":gpu["task_id"]});
         assert_eq!(gpu["approval"],"manual");
