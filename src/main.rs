@@ -1,3 +1,4 @@
+mod approval;
 mod team;
 mod agent;
 mod backend;
@@ -25,7 +26,7 @@ fn main() -> io::Result<()> {
                 std::process::exit(1)
             }
         },
-        ["host", dir] => return host::serve(dir),
+        ["host", dir, options @ ..] => return host::serve(dir, approval::Policy::parse(options)?),
         ["mcp", dir] => return protocol::serve(dir),
         ["call", dir, name, arguments] => {
             let args: serde_json::Value = serde_json::from_str(arguments)?;
@@ -37,7 +38,7 @@ fn main() -> io::Result<()> {
             }
         }
         _ => return Err(io::Error::other(
-            "khermes team DIR PROMPT | agent DIR PROMPT | codex-check | codex-benchmark DIR REQUEST_ID | capabilities | run cpu-smoke|hip-benchmark | host DIR | mcp DIR | call DIR TOOL JSON"
+            "khermes team DIR PROMPT | agent DIR PROMPT | codex-check | codex-benchmark DIR REQUEST_ID | capabilities | run cpu-smoke|hip-benchmark | host DIR [--auto-approve PROFILES | --config FILE] | mcp DIR | call DIR TOOL JSON"
         )),
     }
     Ok(())

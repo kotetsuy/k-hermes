@@ -24,6 +24,36 @@ GPU が利用できる Linux 端末での単体試験は次のとおり。
 
 `/dev/kfd` の読み書き権限、対応する DRM デバイスと `/opt/rocm/lib/libamdhip64.so` が必要。既定の GPU で 16 MiB の領域をウォームアップ後に 32 回書き込み、同期後に全バイトを読み戻して検証する。fill_GB_s は書き込んだ合計バイト数を同期までの秒数と 10⁹ で割った値。読み戻し時間は含まない。
 
+## Host の自動承認
+
+既定では CPU と HIP の各試験を手動承認する。指定した試験だけを自動で実行するには、Host を起動するときに許可リストを渡す。次の例では CPU と HIP を両方許可する。
+
+```bash
+mkdir -p -m 700 .khermes-ipc
+./target/release/khermes host "$PWD/.khermes-ipc" --auto-approve cpu-smoke,hip-benchmark
+```
+
+CPU だけ自動承認する場合は `--auto-approve cpu-smoke` を使う。HIP は承認待ちになる。機能照会は常に承認不要。未知の名前、重複、ワイルドカードは起動時に拒否する。
+
+設定を保存する場合は次の方法で起動する。`--config` の使用時のみ、TOML の解析に `/usr/bin/python3`（3.11 以上）の標準ライブラリを使う。
+
+```bash
+mkdir -p -m 700 .khermes-ipc
+# 初回のみ。既存の設定は上書きしない
+test -e khermes.toml || cp khermes.example.toml khermes.toml
+./target/release/khermes host "$PWD/.khermes-ipc" --config "$PWD/khermes.toml"
+```
+
+[設定例](khermes.example.toml) の `approval.auto_approve` を編集し、Host を再起動すると反映される。空配列なら全試験を手動承認する。設定の自動探索は行わない。`--config` と `--auto-approve` は併用できない。`limits.max_concurrent` は 1 固定、`limits.timeout_sec` は実行時間の上限（1〜600 秒）。上限を超える依頼は拒否する。`agent` と `team` は 30 秒を指定する。
+
+通信ディレクトリにアクセスできるすべてのクライアントが許可済み試験を開始できる。信頼できる環境で使い、Host の実行ファイルと設定ファイルを保護する。停止は Host 端末で Ctrl+D。オプションを付けずに再起動すると手動承認に戻る。
+
+設定は Host の起動ログと次のコマンドの `auto_approve` で確認できる。タスクの `approval` は `allowlist` または `manual`。以下の手順で承認入力が必要なのは手動承認の場合だけ。
+
+```bash
+./target/release/khermes call "$PWD/.khermes-ipc" host_capabilities '{}'
+```
+
 ## Main と Sub 2 個で実機試験を計画する
 
 起動中の Host とログイン済みの Codex CLI を使う。端末 A で Host を起動し、端末 B から次のコマンドを実行する。Host の起動手順は次節を参照。
@@ -34,7 +64,7 @@ GPU が利用できる Linux 端末での単体試験は次のとおり。
 
 1. 計画用の Codex セッションで Main が標準サブエージェントを 2 個起動する。一方が試験方法を、もう一方が合格条件と注意点を検討する。この段階では K-Hermes の MCP サーバーを登録しない。
 2. Main が回答を統合する。Rust 側は [Codex CLI の JSONL イベント](https://github.com/openai/codex/blob/main/codex-rs/exec/src/exec_events.rs) から起動と完了を確認する。計画が空の場合や完了を確認できない場合は試験を登録しない。
-3. 別の実行用 Codex セッションに元の依頼と統合案を渡す。ここではサブエージェントを無効にし、単独の `agent` と同じ MCP ツールを登録する。実機側で内容を確認して承認する。
+3. 別の実行用 Codex セッションに元の依頼と統合案を渡す。ここではサブエージェントを無効にし、単独の `agent` と同じ MCP ツールを登録する。手動承認の場合は実機側で内容を確認して承認する。
 4. 出力の `team.workers` に起動したスレッド ID、`team.plan` に統合案、`agent_report` に実行後の報告、`host` に実機の応答が入る。`team.completion_evidence` が `thread_ids` の場合は各 ID の完了を照合した。`activity_count` の場合は完了イベントの件数で判定し、個々の ID との対応は未確認。
 
 計画用セッションの制限時間は 240 秒。実行用セッションは 220 秒。計画と実行で別のスレッドを使い、会話履歴は共有しない。単独の `agent` よりモデル利用量が増える。Host は固定試験用の Rust プロセスであり、専用 OS ユーザーによる隔離は未実装。
@@ -58,7 +88,7 @@ mkdir -p -m 700 .khermes-ipc
 
 推論の開始前に Host への接続を確認する。Host が停止している場合は先に端末 A を起動する。
 
-モデルには引数なしの `host_capabilities`、`host_cpu_smoke`、`host_hip_benchmark` を提示する。非対話モードで MCP 呼び出しを開始できるよう、この 3 ツールだけに [Codex のツール別設定](https://developers.openai.com/codex/config-reference/) で `approval_mode = "approve"` を起動時に指定する。実機側の手動承認は別に行う。測定は 1 回の起動につき 1 件まで。試験の登録、状態照会、結果検証は Rust 側が行う。MCP の待機上限は 125 秒、Codex 全体は 220 秒。待機が切れた場合は Host 側の状態を確認してから再試行する。
+モデルには引数なしの `host_capabilities`、`host_cpu_smoke`、`host_hip_benchmark` を提示する。非対話モードで MCP 呼び出しを開始できるよう、この 3 ツールだけに [Codex のツール別設定](https://developers.openai.com/codex/config-reference/) で `approval_mode = "approve"` を起動時に指定する。実機での承認方法は Host の許可リストで決まる。測定は 1 回の起動につき 1 件まで。試験の登録、状態照会、結果検証は Rust 側が行う。MCP の待機上限は 125 秒、Codex 全体は 220 秒。待機が切れた場合は Host 側の状態を確認してから再試行する。
 
 標準出力の JSON にはモデルによる説明 `agent_report` と実機の応答 `host` が含まれる。測定成否は `host.task` で確認する。機能照会だけなら `host.capabilities` が返る。モデルの説明文と数値の一致は自動判定しない。
 
@@ -95,7 +125,7 @@ mkdir -p -m 700 .khermes-ipc
 
 同一ユーザーでの開発用。Host プロセスとクライアントの間に OS ユーザーによる権限分離はない。信頼できる端末の専用ディレクトリで使い、昇格した権限では起動しない。`run` はローカルの単体試験用で承認を経由しない。
 
-端末 A で Host を起動する。承認はこの標準入力だけで受け付ける。
+端末 A で Host を起動する。手動承認はこの標準入力だけで受け付ける。
 
 ```bash
 KH_DIR="$HOME/.khermes-poc"

@@ -1,16 +1,17 @@
-use crate::{backend,protocol};
+use crate::{approval::Policy,backend,protocol};
 use serde_json::{json,Value};
 use std::{io::{self,Read},
     process::{Child,Command,Stdio},sync::mpsc,thread,time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
 
 struct Task {
     request:String, id:String, profile:String, timeout:u64,
+    approval: &'static str,
     state:&'static str, since:Instant, result:Value
 }
 impl Task {
     fn view(&self)->Value {
         json!({"task_id":self.id,"request_id":self.request,"profile":self.profile,
-            "timeout_sec":self.timeout,"state":self.state,"result":self.result})
+            "timeout_sec":self.timeout,"approval":self.approval,"state":self.state,"result":self.result})
     }
     fn transition(&mut self,state:&'static str) {
         self.state=state;
@@ -20,6 +21,7 @@ impl Task {
 }
 #[derive(Default)]
 struct Queue {
+    policy: Policy,
     tasks:Vec<Task>,
     child:Option<Child>
 }
@@ -34,7 +36,12 @@ impl Queue {
         let map=args.as_object().ok_or("object required")?;
         let name=req["name"].as_str().ok_or("missing tool")?;
         match name {
-            "host_capabilities" if map.is_empty()=>Ok(backend::capabilities()),
+            "host_capabilities" if map.is_empty()=>{
+                let mut caps = backend::capabilities();
+                caps["auto_approve"] = json!(self.policy.profiles);
+                caps["max_timeout_sec"] = json!(self.policy.timeout);
+                Ok(caps)
+            }
             "host_status"|"host_cancel" if map.len()==1=>{
                 let id=args["task_id"].as_str().ok_or("missing task_id")?;
                 let task=self.tasks.iter_mut().find(|t|t.id==id).ok_or("unknown task")?;
@@ -55,7 +62,9 @@ impl Queue {
                 let profile=if name=="host_execute" {"cpu-smoke"} else {"hip-benchmark"};
                 if args["profile"]!=profile {return Err("profile not allowed")}
                 let timeout=match map.get("timeout_sec") {
-                    None=>30,Some(v)=>v.as_u64().filter(|x|(1..=600).contains(x)).ok_or("invalid timeout")?
+                    None => 30.min(self.policy.timeout),
+                    Some(v) => v.as_u64().filter(|x|(1..=self.policy.timeout).contains(x))
+                        .ok_or("timeout exceeds Host limits")?
                 };
                 if let Some(t)=self.tasks.iter().find(|t|t.request==request) {
                     if t.profile!=profile || t.timeout!=timeout {return Err("request_id conflict")}
@@ -65,7 +74,9 @@ impl Queue {
                 let mut random=[0u8;8];
                 std::fs::File::open("/dev/urandom").and_then(|mut f|f.read_exact(&mut random)).map_err(|_|"random id failed")?;
                 let mut task=Task{request:request.into(),id:format!("{:016x}",u64::from_be_bytes(random)),
-                    profile:profile.into(),timeout,state:"queued",since:Instant::now(),result:Value::Null};
+                    profile:profile.into(),timeout,
+                    approval: if self.policy.profiles.contains(profile) {"allowlist"} else {"manual"},
+                    state:"queued",since:Instant::now(),result:Value::Null};
                 task.transition("queued");
                 let result=task.view();
                 self.tasks.push(task);
@@ -78,6 +89,7 @@ impl Queue {
     fn tick(&mut self,decision:Option<String>)->io::Result<()> {
         let Some(t)=self.tasks.iter_mut().find(|t|matches!(t.state,"queued"|"awaiting_approval"|"running")) else {return Ok(())};
         match t.state {
+            "queued" if t.approval == "allowlist" => start(t, &mut self.child)?,
             "queued"=>{
                 t.transition("awaiting_approval");
                 eprintln!("Within 60s enter approve {} or deny {}",t.id,t.id);
@@ -91,25 +103,7 @@ impl Queue {
                         t.result=json!({"error":"denied"});
                         t.transition("cancelled");
                     } else if line.trim()==format!("approve {}",t.id) {
-                        let mut cmd=Command::new(std::env::current_exe()?);
-                        cmd.args(["run",&t.profile]).env_clear().current_dir("/")
-                            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-                        #[cfg(target_os="linux")]
-                        {
-                            use std::os::unix::process::CommandExt;
-                            let parent=std::process::id();
-                            unsafe {
-                                cmd.pre_exec(move || {
-                                    if libc::prctl(libc::PR_SET_PDEATHSIG,libc::SIGKILL)!=0 ||
-                                        libc::getppid() as u32 != parent {return Err(io::Error::other("lost host"))}
-                                    Ok(())
-                                });
-                            }
-                        }
-                        match cmd.spawn() {
-                            Ok(child)=>{self.child=Some(child);t.transition("running")}
-                            Err(_)=>{t.result=json!({"error":"worker spawn failed"});t.transition("failed")}
-                        }
+                        start(t, &mut self.child)?;
                     }
                 }
             }
@@ -129,6 +123,33 @@ impl Queue {
         Ok(())
     }
 }
+fn start(t: &mut Task, slot: &mut Option<Child>) -> io::Result<()> {
+    // On Linux keep using the exact running Host binary across rebuilds.
+    #[cfg(target_os="linux")]
+    let mut cmd = Command::new("/proc/self/exe");
+    #[cfg(not(target_os="linux"))]
+    let mut cmd = Command::new(std::env::current_exe()?);
+    cmd.args(["run",&t.profile]).env_clear().current_dir("/")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(target_os="linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        let parent=std::process::id();
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG,libc::SIGKILL)!=0 ||
+                    libc::getppid() as u32 != parent {return Err(io::Error::other("lost host"))}
+                Ok(())
+            });
+        }
+    }
+    match cmd.spawn() {
+        Ok(child)=>{*slot=Some(child);t.transition("running")}
+        Err(_)=>{t.result=json!({"error":"worker spawn failed"});t.transition("failed")}
+    }
+    Ok(())
+}
+
 fn stop(slot:&mut Option<Child>)->Result<(),&'static str> {
     if let Some(child)=slot {
         child.kill().map_err(|_|"kill failed")?;
@@ -141,7 +162,7 @@ impl Drop for Queue {
     fn drop(&mut self){let _=stop(&mut self.child);}
 }
 
-pub fn serve(dir:&str)->io::Result<()> {
+pub fn serve(dir:&str, policy: Policy)->io::Result<()> {
     let session=crate::ipc::Session::start(std::path::Path::new(dir))?;
     let (tx,rx)=mpsc::sync_channel(8);
     thread::spawn(move || {
@@ -150,8 +171,8 @@ pub fn serve(dir:&str)->io::Result<()> {
             if tx.send(line).is_err(){break}
         }
     });
-    eprintln!("Host ready at {dir}");
-    let mut queue=Queue::default();
+    eprintln!("Host ready at {dir} | auto_approve={:?} max_timeout_sec={}", policy.profiles, policy.timeout);
+    let mut queue=Queue { policy, tasks: Vec::new(), child: None };
     loop {
         let decision=match rx.try_recv(){
             Ok(s)=>Some(s),Err(mpsc::TryRecvError::Empty)=>None,Err(_)=>break

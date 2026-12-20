@@ -4,3 +4,4 @@
 /.env
 /.env.*
 /.khermes/
+/khermes.toml

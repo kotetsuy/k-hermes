@@ -1,0 +1,11 @@
+# Only the Host reads this file, and only when started with --config.
+[approval]
+mode = "allowlist"
+auto_approve = [
+    "cpu-smoke",
+    "hip-benchmark",
+]
+
+[limits]
+max_concurrent = 1
+timeout_sec = 600
