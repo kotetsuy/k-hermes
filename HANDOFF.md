@@ -1,9 +1,18 @@
 # K-Hermes — HANDOFF
 
 更新日: 2026-12-20
-状態: Linux x86_64 向け Rust PoC 0.1.0 を実装。起動方法は [README.md](README.md) を参照。
+状態: Linux x86_64 向け Rust PoC 0.2.0 を実装。起動方法は [README.md](README.md) を参照。
 
-## 実装状況（2026-12-20）
+## 0.2.0 の実装状況（2026-12-20）
+
+- `sh install.sh` でのインストール後は、`khermes host` で共通 Host を起動する。`current_directory` モードでは `src/directory.rs` が起動時の作業先をセッション内で登録し、許可範囲外のフォルダは初回承認を求める。
+- 引数なしの `khermes` と `khermes chat DIR` で Codex CLI に MCP サーバーを登録して起動する。旧版の固定試験は引き続き利用できる。
+- `src/jobs.rs` で作業先と権限を検証し、`src/host.rs` の直列キューで `host_task` と `host_continue` を扱う。新しい依頼のたびに Host Codex を起動する。継続時に渡すのは直前の指示と報告であり、作業ファイルは同じ場所に残る。
+- `src/executor.rs` が Host Codex 用の MCP ツール `run` を提供する。Linux の Bubblewrap で対象ディレクトリを /work に割り当て、要求された権限でコマンドを起動する。GPU の利用と書き込みは設定例ではタスクごとに手動承認する。従来の許可リストには影響しない。
+- リリース版の自動テスト 30 件が合格した。新しい結合テストは Codex CLI をスクリプトで代替し、登録、継続、権限の拒否、タイムアウト、キャンセルと次のタスクへの移行を確認した。開発サンドボックスでは名前空間の作成が拒否されるため、実機の検証には README 冒頭の sandbox-check を使用する。
+- Host Codex に作業先の名前と `/work` の対応を伝え、書き込み時に同名の子ディレクトリを作る典型的なシェルコマンドを実行前に検査する。MCP 経由で `mkdir -p demo && cd demo` が拒否されることを確認した。既存ファイルの移動は行わない。
+
+## 0.1.0 の検証記録
 
 - `target/release/khermes` をビルドし、リリース版のテスト 17 件に合格。MCP 経由で CPU 試験の登録、Host 標準入力による承認、直列実行、結果取得、拒否を確認した。
 - `src/protocol.rs` が MCP stdio を処理し、`src/ipc.rs` が専用ディレクトリで Host と通信する。Unix ソケットの bind が拒否されたため、起動ごとに別のディレクトリを使う。キューと承認は `src/host.rs`、固定試験は `src/backend.rs` に実装した。
@@ -13,11 +22,11 @@
 - `codex-benchmark DIR REQUEST_ID` を追加した。Codex app-server の一時スレッドから MCP 経由で実機 Host に接続し、初回依頼では承認待ちと期限切れ（`timed_out`）の受信を確認した。手順は [README.md](README.md) を参照。
 - 実機の Host を再起動し、依頼 `hip-check-02` で `queued → awaiting_approval → running → succeeded` を確認した。Host 端末での手動承認後、MCP 経由で `verified: true`、16 MiB × 32 回、1.038105 ms、517.16 GB/s を受信した。時間は HIP の書き込みと同期のみ。Codex app-server のツール呼び出しは Rust が制御した（`turn_started: false`）。
 - 自然言語で試験を依頼する `target/agent/khermes agent DIR PROMPT` を追加。Host の実行ファイルを置き換えずにビルドできる。実機への `agent-mcp` による機能照会を確認した。サンドボックス内での `codex exec` は起動時に読み取り専用ファイルシステムのエラーで停止した。ログイン済み端末ではモデルが host_hip_benchmark を選択したが、exec モードで対話式承認を利用できず停止した。対策として 3 ツールに限り起動時の approval_mode を設定した。当時の Host は手動承認で検証した。テストでは CLI をスクリプトで代替し、CPU 試験の承認から結果取得までを検証した。
-- 修正後の自然言語依頼で実機 Host のタスク を確認した。手動承認後に `host_status` から `succeeded` と `verified: true` を取得した。16 MiB × 32 回、0.691204 ms、776.72 GB/s。ユーザー提供の最終 JSON の `host.task` と直接取得した結果で依頼 ID、タスク ID、全測定値が一致した。`agent_report` も同じ測定条件、速度、時間、読み戻し成功を報告した。推論はログイン済みの実機端末で実行した。
+- 修正後の自然言語依頼で実機 Host のタスクを確認した。手動承認後に `host_status` から `succeeded` と `verified: true` を取得した。16 MiB × 32 回、0.691204 ms、776.72 GB/s。ユーザー提供の最終 JSON の `host.task` と直接取得した結果で依頼 ID、タスク ID、全測定値が一致した。`agent_report` も同じ測定条件、速度、時間、読み戻し成功を報告した。推論はログイン済みの実機端末で実行した。
 - `target/agent/khermes team DIR PROMPT` を追加した。計画用の Main が標準 Sub 2 個に試験方法と合格条件を分担させる。計画側に K-Hermes MCP は登録せず、完了記録を確認してから統合案を別の実行用セッションに渡す。CLI を代替した結合テストで計画の受け渡しと CPU 試験の結果取得を確認した。
-- 実機で `team` を実行し、Sub 2 個による試験選定と合格条件の検討、Main の統合案、別セッションからの HIP 試験 1 件を確認した。起動 ID は 2 個、完了イベントは 2 件（`activity_count`）。完了イベントごとのスレッド ID は未照合。タスク の `host_status` は `succeeded`、1.112514 ms、482.57 GB/s、`verified: true`。最終 JSON と一致した。
+- 実機で `team` を実行し、Sub 2 個による試験選定と合格条件の検討、Main の統合案、別セッションからの HIP 試験 1 件を確認した。起動 ID は 2 個、完了イベントは 2 件（`activity_count`）。完了イベントごとのスレッド ID は未照合。タスクの `host_status` は `succeeded`、1.112514 ms、482.57 GB/s、`verified: true`。最終 JSON と一致した。
 - Host の起動時に `--auto-approve` または `--config` で指定した固定試験だけを自動承認する。既定は手動。実機で CPU と HIP の両方が `approval: allowlist` で成功した。HIP は 0.874159 ms、614.16 GB/s、`verified: true`。同じ通信ディレクトリの全クライアントに適用され、Main のみを認証する機能はない。
-- 以下は目標設計を含む。現状は同一ユーザーで動く固定試験用の Host であり、専用 OS ユーザーによる隔離、Sub 最大8個での検証、commit の受け渡し、Chrome、macOS は未対応。
+- 以下は目標設計を含む。Host と Main は同一ユーザーで動き、専用 OS ユーザーによる隔離、Sub 最大8個での検証、commit の受け渡し、Chrome、macOS は未対応。
 
 初回 PoC では、ローカルの Codex 設定に合わせて `gpt-6.3-astra` を使用する。まず Main と Sub 2 個で分業を試し、独立した Host でも同じモデルを指定できるか確認する。確認手順は第7節、受入条件は第9節に記載する。
 

@@ -28,7 +28,7 @@ fn host_mcp_roundtrip(){
         msg["result"].clone()
     };
     assert_eq!(rpc("initialize",json!({}))["serverInfo"]["name"],"khermes");
-    assert_eq!(rpc("tools/list",json!({}))["tools"].as_array().unwrap().len(),5);
+    assert_eq!(rpc("tools/list",json!({}))["tools"].as_array().unwrap().len(),8);
     let mut tool=|name:&str,args:Value|{
         let v=rpc("tools/call",json!({"name":name,"arguments":args}));
         serde_json::from_str::<Value>(v["content"][0]["text"].as_str().unwrap()).unwrap()

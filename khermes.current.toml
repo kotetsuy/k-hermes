@@ -1,0 +1,21 @@
+# Loaded once by "khermes host". Use only trusted projects without secrets.
+[approval]
+mode = "allowlist"
+auto_approve = ["cpu-smoke", "hip-benchmark"]
+
+[limits]
+max_concurrent = 1
+timeout_sec = 1800
+
+[workspace]
+mode = "current_directory"
+# Existing directories listed here and their descendants skip folder approval.
+# Example: allowed_roots = ["~/projects", "~/llama.cpp"]
+allowed_roots = []
+
+[permissions]
+workspace_read = "allow"
+workspace_write = "allow"
+gpu = "allow"
+network = "deny"
+sudo = "deny"

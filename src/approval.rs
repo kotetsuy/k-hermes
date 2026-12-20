@@ -5,13 +5,14 @@ use std::{collections::BTreeSet, fs, io, process::Command};
 
 #[derive(Debug)]
 pub struct Policy {
+    pub jobs: crate::jobs::Settings,
     pub profiles: BTreeSet<String>,
     pub timeout: u64,
 }
 
 impl Default for Policy {
     fn default() -> Self {
-        Self { profiles: BTreeSet::new(), timeout: 600 }
+        Self { jobs: Default::default(), profiles: BTreeSet::new(), timeout: 600 }
     }
 }
 
@@ -61,13 +62,14 @@ impl Policy {
             }
             Ok(())
         }
-        check_keys(&config, &["approval","limits"])?;
+        check_keys(&config, &["approval","limits","workspace","permissions"])?;
         let approval = &config["approval"];
         check_keys(approval, &["mode","auto_approve"])?;
         if approval["mode"] != "allowlist" {
             return Err(io::Error::other("approval.mode must be allowlist"));
         }
         let mut policy = Self::default();
+        policy.jobs = crate::jobs::Settings::parse(&config)?;
         for name in approval["auto_approve"].as_array().ok_or_else(invalid)? {
             policy.add(name.as_str().ok_or_else(invalid)?)?;
         }
@@ -77,8 +79,8 @@ impl Policy {
                 return Err(io::Error::other("max_concurrent must be 1"));
             }
             if let Some(timeout) = limits.get("timeout_sec") {
-                policy.timeout = timeout.as_u64().filter(|n| (1..=600).contains(n))
-                    .ok_or_else(||io::Error::other("timeout_sec must be between 1 and 600"))?;
+                policy.timeout = timeout.as_u64().filter(|n| (1..=3600).contains(n))
+                    .ok_or_else(||io::Error::other("timeout_sec must be between 1 and 3600"))?;
             }
         }
         Ok(policy)
@@ -104,7 +106,7 @@ mod tests {
     fn rejects_invalid_config() {
         let base = json!({"approval":{"mode":"allowlist","auto_approve":["cpu-smoke"]}});
         for limits in [json!({"max_concurrent":2}),json!({"timeout_sec":0}),
-                       json!({"timeout_sec":601}),json!({"unknown":true})] {
+                       json!({"timeout_sec":3601}),json!({"unknown":true})] {
             let mut v = base.clone();
             v["limits"] = limits;
             assert!(Policy::from_value(v).is_err());

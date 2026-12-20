@@ -8,7 +8,7 @@ pub fn read(input:&mut impl BufRead) -> io::Result<Option<String>> {
     Ok(Some(line))
 }
 
-fn tools() -> Value {
+fn tools(bound:bool) -> Value {
     let id=json!({"type":"string","pattern":"^[a-zA-Z0-9_-]{1,64}$"});
     let mut list=vec![];
     for (name,desc,profile) in [
@@ -16,6 +16,7 @@ fn tools() -> Value {
         ("host_execute","Queue a fixed CPU checksum test",Some("cpu-smoke")),
         ("host_benchmark","Queue a verified HIP memory fill benchmark",Some("hip-benchmark")),
         ("host_status","Read a task state and result",None),
+        ("host_result","Read the final report and command status by task_id",None),
         ("host_cancel","Cancel a pending or running task",None)] {
         let (properties,required)=match profile {
             Some(p)=>(json!({"request_id":id,"profile":{"type":"string","enum":[p]},
@@ -26,13 +27,43 @@ fn tools() -> Value {
         list.push(json!({"name":name,"description":desc,"inputSchema":{"type":"object",
             "additionalProperties":false,"properties":properties,"required":required}}));
     }
+    for (name, description) in [
+        ("host_task","Delegate natural-language work to Host Codex. First check host_capabilities for workspace names. Request workspace_write or gpu only as needed. Poll host_status until terminal, then read host_result."),
+        ("host_continue","Continue a successful host_task by task_id with its workspace, permissions and last report. Supply a NEW request_id. Poll host_status for the new task.")
+    ] {
+        let mut props=json!({"task":{"type":"string","minLength":1,"maxLength":4096},
+            "request_id":id,"timeout_sec":{"type":"integer","minimum":1,"maximum":3600}});
+        let key=if name=="host_task" {
+            if !bound {props["workspace"]=json!({"type":"string","description":"Workspace name only. It already maps to /work. Use root-relative paths in task without repeating the workspace name."});}
+            props["capabilities"]=json!({"type":"array","uniqueItems":true,"items":{"type":"string","enum":["workspace_write","gpu"]}});
+            "workspace"
+        } else {
+            props["task_id"]=id.clone();
+            "task_id"
+        };
+        let required=if bound && name=="host_task" {json!(["request_id","task"])} else {json!(["request_id","task",key])};
+        list.push(json!({"name":name,"description":description,
+            "inputSchema":{"type":"object","properties":props,"additionalProperties":false,
+                "required":required}}));
+    }
     json!({"tools":list})
 }
 
-pub fn serve(path:&str)->io::Result<()> {
-
-    dispatch(tools(), |params| {
-        crate::ipc::call(std::path::Path::new(path),params)
+pub fn serve(path:&str, binding:Option<&str>)->io::Result<()> {
+    let list=tools(binding.is_some());
+    let names:Vec<_>=list["tools"].as_array().unwrap().iter().map(|t| t["name"].clone()).collect();
+    dispatch(list, |params| {
+        if !names.contains(&params["name"]) {return Err(io::Error::other("unknown MCP tool"));}
+        let mut req=json!({"name":params["name"],"arguments":params.get("arguments").cloned().unwrap_or(json!({}))});
+        if let Some(id)=binding {
+            req["binding"]=json!(id);
+            if req["name"]=="host_task" {
+                let args=req["arguments"].as_object_mut().ok_or_else(||io::Error::other("invalid arguments"))?;
+                if args.contains_key("workspace") {return Err(io::Error::other("workspace is already bound"));}
+                args.insert("workspace".to_owned(),json!("current"));
+            }
+        }
+        crate::ipc::call(std::path::Path::new(path),&req)
     })
 }
 

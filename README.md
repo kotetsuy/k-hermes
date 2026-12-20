@@ -1,6 +1,91 @@
-# K-Hermes 0.1.0
+# K-Hermes 0.2.0
 
-Linux 用の実機試験 PoC。Rust の Host が固定の CPU 試験と HIP ベンチマークを直列に実行する。MCP クライアントから任意のコマンドやソースコードは渡せない。Codex app-server の接続試験は独立したコマンドで行う。
+Linux 用の Codex 拡張。普段の Codex CLI から、実機の Host に自然言語で作業を依頼できる。Host は独立した Codex を起動し、作業用の MCP ツールを通じてコマンドを実行する。既存の CPU・HIP 固定試験も同じキューで動く。
+
+## 起動したフォルダを作業先にする
+
+Linux 用。Codex CLI にログインし、Rust 1.89 以降、Python 3.11 以降と `/usr/bin/bwrap` を用意する。
+
+**端末 A** で最初にインストールし、Host を起動しておく。
+
+```bash
+cd ~/k-hermes
+sh install.sh
+khermes host
+```
+
+ビルド済みの場合は `sh install.sh --prebuilt` を使える。実行ファイルは `~/.local/bin/khermes`、設定は `~/.config/khermes/khermes.toml`、通信先は `~/.local/state/khermes/bridge`。インストール時に既存の設定は上書きしない。コマンドが見つからない場合は `export PATH="$HOME/.local/bin:$PATH"` を実行する。
+
+**端末 B** でプロジェクトのフォルダに移動して起動する。
+
+```bash
+mkdir -p ~/projects/sample
+cd ~/projects/sample
+khermes
+```
+
+初回は端末 A の絶対パスを確認し、120 秒以内に表示された `allow <ID>` または `deny <ID>` を入力する。承認後、端末 B の Codex に「このフォルダ直下に hello.txt を作り、K-Hermes と書いて」と依頼すると、保存先は `~/projects/sample/hello.txt` になる。別のプロジェクトではそのフォルダに移動して新たに `khermes` を起動する。Host の再起動は不要。
+
+**承認の範囲**　[初期設定](khermes.current.toml) では、フォルダを許可すると、その中の読み取り、書き込み（削除を含む）、GPU を使う依頼を Host が自動承認する。作業範囲にはサブフォルダも含まれる。フォルダの登録は起動した Host の終了時まで有効。子フォルダを別の作業先として開く場合は、そのフォルダを新たに登録する。Host を終了するには Ctrl+D を押す。ネットワーク分離は Host Codex が実行する作業コマンドに適用され、モデルへの送信は含まれない。
+
+よく使うプロジェクトで初回確認も省く場合は、設定ファイルの既存の `[workspace]` 節で `allowed_roots` を変更し、Host を再起動する。指定先は実在するディレクトリに限る。
+
+```toml
+[workspace]
+mode = "current_directory"
+allowed_roots = ["~/projects", "~/llama.cpp"]
+```
+
+登録した親ディレクトリとその配下を自動で許可する。Host に渡すのは起動時のディレクトリだけ。ホーム全体、通信先や Host 本体を含むフォルダなどは登録できない。MCP の `host_task` に `workspace` を渡す必要はない。書き込みと GPU を毎回確認したい場合は `[permissions]` の `workspace_write` と `gpu` を `"ask"` に変更する。
+
+## 固定ワークスペースでの起動（従来方式）
+
+Rust 1.89 以降、Codex CLI（ログイン済み）、Python 3.11 以降、Linux の `/usr/bin/bwrap` が必要。以下は `~/k-hermes` に配置した場合の例。別の場所に置く場合は [khermes.workspace.toml](khermes.workspace.toml) の `workspace.roots` を変更する。
+
+端末 A で Host を起動する。設定例では専用の作業ディレクトリ `demo` だけを登録する。
+
+```bash
+cd ~/k-hermes
+cargo build --release --locked
+mkdir -p -m 700 .khermes/bridge .khermes/demo
+./target/release/khermes sandbox-check .khermes/demo &&
+./target/release/khermes host .khermes/bridge --config khermes.workspace.toml
+```
+
+端末 B で Codex の対話画面を開く。
+
+```bash
+cd ~/k-hermes
+./target/release/khermes chat .khermes/bridge
+```
+
+`demo` は作業先の選択名で、Host の `/work` がすでに `.khermes/demo` に対応する。成果物は `primes.cpp` のように指定する。書き込み時に `mkdir demo` や `demo/primes.cpp` などの重複を検出すると、そのコマンドを実行せずに修正を促す。これはシェルの引数に直接書かれたパスに対する検査で、スクリプト内部で動的に生成するパスは対象外。
+
+たとえば次のように依頼する。
+
+> K-Hermes の demo で、素数を数える C++ プログラムを作成し、コンパイルして 100 万以下の素数の個数と実行時間を報告して。workspace_write を使用して。
+
+端末 A の依頼内容を確認し、許可する場合は表示された `approve <ID>` を 60 秒以内に入力する。同じ会話で次のように続けられる。
+
+> 前回のタスクを host_continue で続けて。上限を 200 万にして結果を比較して。
+
+継続時は前回の指示と最終報告を新しい Host Codex に渡す。作業ファイルは同じディレクトリに残る。直前の Host Codex の全会話や実行中のプロセスは引き継がない。Host を再起動した場合は新しいタスクとして依頼する。
+
+引数なしの `khermes` はインストール済みの共通設定を優先する。共通設定も共通 Host もない場合は従来の `.khermes/bridge` を使う。接続先は Host 側と揃える。通常の Codex CLI に手動で MCP 設定を追加する場合は後述の設定例を参照。既存の `agent` と `team` は固定試験専用。
+
+## 自由な依頼の権限と結果
+
+- `workspace.roots` は絶対パスまたは `~/` で始まるディレクトリの配列。末尾の名前が選択名になる。重複する名前、Host 実行ファイルや通信先を含むディレクトリは使えない。
+- `permissions.workspace_read` は全依頼、`workspace_write` と `gpu` は明示した依頼に適用する。値は `allow`（自動）、`ask`（タスクごとに確認）、`deny`（拒否）。未指定は拒否。固定試験の許可リストは自由な依頼には適用しない。
+- `host_capabilities` の `host_tasks` で作業先と権限を確認する。`host_task` で登録後、`host_status` で進捗を確認し、`host_result` で同じタスクの報告を取得する。`host_cancel` で中断できる。継続時は `host_continue` に成功したタスクの ID、別の request_id と新しい task を指定する。作業先や権限は変更できない。
+- `succeeded` は Codex の正常終了、最終報告の存在、最後のコマンドの終了コード 0 を示す。目標の達成や中間コマンドの成功は報告と成果物で確認する。成果物は Host 側の作業ディレクトリに保存される。結果は最大 4000 文字。コマンドの標準出力・標準エラーはそれぞれ先頭 8192 バイトまでモデルに渡す。
+- 自由な依頼の実行時間上限は `limits.timeout_sec`（最大 3600 秒）。起動中の Host 当たり同時実行 1 件。通信先へアクセスできるクライアントは全員、同じ権限で依頼や結果照会ができる。
+
+### 実行境界
+
+Host Codex の組み込みシェルとサブエージェントを無効にし、専用 MCP の `run` がコマンドごとに [Bubblewrap](https://github.com/containers/bubblewrap) を起動する。コマンドは `/work` に対象ディレクトリをマウントし、`/usr`、ROCm 等を読み取り専用で使う。`/tmp` は毎回空になる。外部ネットワークは分離し、GPU を要求した場合だけ KFD、レンダーノード、読み取り専用の sysfs を追加する。隔離に失敗した場合に通常のシェルへ切り替える処理はない。
+
+承認の単位は依頼全体。許可した範囲で Host Codex が複数の任意コマンドを実行できる。秘密情報、ソケット、共有マウントを含まない専用ディレクトリを使う。書き込み許可には既存ファイルの変更と削除も含まれる。Codex の推論はネットワークを使い、指示やコマンド出力がモデルに送られる。Host と Main は同一 OS ユーザーを想定し、別ユーザーによる隔離、メモリ・ディスク使用量制限、NPU、ネットワーク許可の切り替えは未実装。
 
 ## この環境での動作確認
 
@@ -44,11 +129,11 @@ test -e khermes.toml || cp khermes.example.toml khermes.toml
 ./target/release/khermes host "$PWD/.khermes-ipc" --config "$PWD/khermes.toml"
 ```
 
-[設定例](khermes.example.toml) の `approval.auto_approve` を編集し、Host を再起動すると反映される。空配列なら全試験を手動承認する。設定の自動探索は行わない。`--config` と `--auto-approve` は併用できない。`limits.max_concurrent` は 1 固定、`limits.timeout_sec` は実行時間の上限（1〜600 秒）。上限を超える依頼は拒否する。`agent` と `team` は 30 秒を指定する。
+[設定例](khermes.example.toml) の `approval.auto_approve` を編集し、Host を再起動すると反映される。空配列なら全試験を手動承認する。設定の自動探索は行わない。`--config` と `--auto-approve` は併用できない。`limits.max_concurrent` は 1 固定、`limits.timeout_sec` は実行時間の上限（固定試験は最大 600 秒、自由な依頼は最大 3600 秒）。上限を超える依頼は拒否する。`agent` と `team` は 30 秒を指定する。
 
 通信ディレクトリにアクセスできるすべてのクライアントが許可済み試験を開始できる。信頼できる環境で使い、Host の実行ファイルと設定ファイルを保護する。停止は Host 端末で Ctrl+D。オプションを付けずに再起動すると手動承認に戻る。
 
-設定は Host の起動ログと次のコマンドの `auto_approve` で確認できる。タスクの `approval` は `allowlist` または `manual`。以下の手順で承認入力が必要なのは手動承認の場合だけ。
+設定は Host の起動ログと次のコマンドの `auto_approve` で確認できる。タスクの `approval` は `allowlist`、`workspace_policy` または `manual`。以下の手順で承認入力が必要なのは手動承認の場合だけ。
 
 ```bash
 ./target/release/khermes call "$PWD/.khermes-ipc" host_capabilities '{}'

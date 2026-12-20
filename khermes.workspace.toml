@@ -1,0 +1,18 @@
+# Linux example. Create ~/k-hermes/.khermes/demo before starting this Host.
+[approval]
+mode = "allowlist"
+auto_approve = ["cpu-smoke", "hip-benchmark"]
+
+[limits]
+max_concurrent = 1
+timeout_sec = 1800
+
+[workspace]
+roots = ["~/k-hermes/.khermes/demo"]
+
+[permissions]
+workspace_read = "allow"
+workspace_write = "ask"
+gpu = "ask"
+network = "deny"
+sudo = "deny"
