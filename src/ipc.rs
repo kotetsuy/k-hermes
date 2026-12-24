@@ -9,7 +9,7 @@ pub fn nonce()->io::Result<String>{
     Ok(format!("{:032x}",u128::from_be_bytes(bytes)))
 }
 
-fn check(dir:&Path)->io::Result<()> {
+pub fn check(dir:&Path)->io::Result<()> {
     let meta=dir.symlink_metadata()?;
     if !meta.is_dir() || meta.mode()&0o077!=0 || meta.uid()!=unsafe{libc::geteuid()} {
         return Err(io::Error::other("use an owner-only directory (0700)"))
@@ -24,7 +24,7 @@ fn publish(path:&Path,data:&str)->io::Result<()> {
     fs::rename(tmp,path)
 }
 
-fn load(path:&Path)->io::Result<String>{
+pub fn load(path:&Path)->io::Result<String>{
     let file=fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(path)?;
     if !file.metadata()?.is_file(){return Err(io::Error::other("file required"))}
     let mut buf=String::new();

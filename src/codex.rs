@@ -98,8 +98,13 @@ fn benchmark(
 ) -> io::Result<Value> {
     let caps = call("host_capabilities", json!({}))?;
     eprintln!("Host: {caps}");
+    let profile=match caps["os"].as_str() {
+        Some("macos")=>"metal-copy",
+        Some("linux")=>"hip-benchmark",
+        _=>return Err(io::Error::other("unsupported Host OS")),
+    };
     let mut task = call("host_benchmark", json!({
-        "profile":"hip-benchmark", "request_id":request_id, "timeout_sec":30
+        "profile":profile, "request_id":request_id, "timeout_sec":30
     }))?;
     let id = task["task_id"].as_str()
         .ok_or_else(|| io::Error::other("missing task_id"))?.to_owned();
@@ -107,7 +112,7 @@ fn benchmark(
     let start = Instant::now();
     loop {
         if task["request_id"] != request_id || task["task_id"] != id
-            || task["profile"] != "hip-benchmark" {
+            || task["profile"] != profile {
             return Err(io::Error::other("Host task identity mismatch"));
         }
         let state = task["state"].as_str().unwrap_or("");
@@ -116,9 +121,9 @@ fn benchmark(
             previous = state.to_owned();
         }
         match state {
-            "succeeded" if task["result"]["verified"] == true => return Ok(task),
+            "succeeded" if crate::agent::verified(&task) => return Ok(task),
             "queued" | "awaiting_approval" | "running" => (),
-            _ => return Err(io::Error::other(format!("HIP verification failed: {task}"))),
+            _ => return Err(io::Error::other(format!("{profile} verification failed: {task}"))),
         }
         if start.elapsed() >= Duration::from_secs(115) {
             return Err(io::Error::other(format!("wait expired; check host_status for {id}")));
@@ -131,6 +136,23 @@ fn benchmark(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mac_selects_metal_and_checks_readback() {
+        for verified in [true,false] {
+            let result=benchmark("mac", &mut |name,args| match name {
+                "host_capabilities"=>Ok(json!({"os":"macos"})),
+                "host_benchmark"=>{
+                    assert_eq!(args["profile"],"metal-copy");
+                    Ok(json!({"task_id":"metal","request_id":"mac","profile":"metal-copy","state":"succeeded",
+                        "result":{"verified":verified,"bytes_per_copy":16777216,"iterations":32,
+                            "elapsed_ns":10000000,"copy_GB_s":53.6870912}}))
+                }
+                _=>panic!("unexpected tool"),
+            });
+            assert_eq!(result.is_ok(),verified);
+        }
+    }
 
     #[test]
     fn accepts_only_matching_verified_hip_results() {
@@ -146,7 +168,7 @@ mod tests {
             let result = benchmark("test", &mut |name, args| {
                 calls.push(name.to_owned());
                 match name {
-                    "host_capabilities" => Ok(json!({})),
+                    "host_capabilities" => Ok(json!({"os":"linux"})),
                     "host_benchmark" => {
                         assert_eq!(args["profile"], "hip-benchmark");
                         Ok(json!({"task_id":"task1","request_id":"test",
@@ -155,7 +177,7 @@ mod tests {
                     "host_status" => {
                         assert_eq!(args["task_id"], "task1");
                         Ok(json!({"task_id":id,"request_id":"test","profile":"hip-benchmark",
-                            "state":state,"result":{"verified":verified}}))
+                            "state":state,"result":{"verified":verified,"fill_GB_s":10.0}}))
                     }
                     _ => panic!("unexpected tool"),
                 }

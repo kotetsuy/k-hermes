@@ -1,0 +1,16 @@
+{
+  "profile": "hip-benchmark",
+  "conditions": {
+    "model": "fixture-v1",
+    "input": "synthetic-frames-v1",
+    "batch_size": "1",
+    "warmup": "10 frames",
+    "measurement": "100 frames",
+    "aggregation": "frames/elapsed_seconds",
+    "correctness": "fixture-match"
+  },
+  "metric": "fps",
+  "minimum": 200.0,
+  "mock_values": [199.9, 200.0, 210.0],
+  "delay_ms": 50
+}

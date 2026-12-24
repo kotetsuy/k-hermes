@@ -4,10 +4,18 @@ use std::time::Instant;
 use std::fs::OpenOptions;
 
 pub fn capabilities() -> Value {
+    #[cfg(target_os="macos")]
+    let metal = {
+        extern "C" { fn kh_metal_available()->i32; }
+        // Probe queue creation only. GPU commands require a separate approval.
+        if unsafe {kh_metal_available()}==1 {"unverified"} else {"unavailable"}
+    };
+    #[cfg(not(any(target_os="linux",target_os="macos")))]
+    let metal="unavailable";
     #[cfg(not(target_os="linux"))]
     return json!({"os":std::env::consts::OS,"arch":std::env::consts::ARCH,
         "kfd_read_write":false,"kfd_error":"Linux only","hip":"unavailable",
-        "profiles":["cpu-smoke"],"max_running":1});
+        "metal":metal,"profiles":if metal=="unavailable"{json!(["cpu-smoke"])}else{json!(["cpu-smoke","metal-copy"])},"max_running":1});
     #[cfg(target_os="linux")]
     linux_capabilities()
 }
@@ -26,6 +34,8 @@ fn linux_capabilities() -> Value {
 
 pub fn execute(profile: &str) -> Result<Value,String> {
     match profile {
+        #[cfg(target_os="macos")]
+        "metal-copy" => metal(),
         "cpu-smoke" => {
             let start = Instant::now();
             let sum: u64 = (1..=std::hint::black_box(1_000_000u64)).sum();
@@ -81,5 +91,23 @@ fn hip() -> Result<Value,String> {
         })();
         check("free",free(gpu))?;
         result
+    }
+}
+
+#[cfg(target_os="macos")]
+fn metal() -> Result<Value,String> {
+    extern "C" {
+        fn kh_metal_copy(bytes:usize, iterations:u32, elapsed:*mut u64)->i32;
+    }
+    const SIZE:usize=16*1024*1024;
+    const N:u32=32;
+    let mut ns=0;
+    // The synchronous Objective-C function writes one u64 before success.
+    match unsafe { kh_metal_copy(SIZE,N,&mut ns) } {
+        0=>Ok(json!({"verified":true,"bytes_per_copy":SIZE,"iterations":N,"elapsed_ns":ns,
+            "copy_GB_s":SIZE as f64*N as f64/ns as f64})),
+        1=>Err("Metal device or command queue unavailable".into()),
+        5=>Err("Metal readback mismatch".into()),
+        _=>Err("Metal allocation or command failed".into()),
     }
 }

@@ -1,0 +1,15 @@
+{
+  "profile": "cpu-latency",
+  "conditions": {
+    "model": "none",
+    "input": "synthetic-array-v1",
+    "batch_size": "32",
+    "warmup": "5 iterations",
+    "measurement": "100 iterations",
+    "aggregation": "p95 milliseconds",
+    "correctness": "checksum-match"
+  },
+  "metric": "latency_ms",
+  "maximum": 10,
+  "mock_values": [15, 11, 9]
+}

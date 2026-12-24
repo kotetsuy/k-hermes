@@ -49,8 +49,13 @@ fn exercise(options: &[&str], allow_gpu: bool) {
     assert_eq!(call("host_execute",cpu)["task_id"],task["task_id"]);
     // Never run a hardware benchmark from cargo test.
     if !cfg!(target_os="linux") {
-        assert_eq!(caps["profiles"],json!(["cpu-smoke"]));
+        assert_eq!(caps["profiles"],if caps["metal"]=="unavailable" {
+            json!(["cpu-smoke"])
+        } else {json!(["cpu-smoke","metal-copy"])});
         assert_eq!(caps["hip"],"unavailable");
+        let metal=call("host_benchmark",json!({"request_id":"metal","profile":"metal-copy"}));
+        assert_eq!(metal["approval"],"manual");
+        assert_eq!(call("host_cancel",json!({"task_id":metal["task_id"]}))["state"],"cancelled");
         let gpu = call("host_benchmark",json!({"request_id":"gpu1","profile":"hip-benchmark"}));
         assert_eq!(gpu["error"],"HIP requires Linux with ROCm");
     } else if !allow_gpu {

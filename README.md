@@ -1,6 +1,46 @@
 # K-Hermes 0.2.0
 
-Linux と macOS に対応する Codex 拡張。普段の Codex CLI から、実機の Host に自然言語で作業を依頼できる。Host は独立した Codex を起動し、作業用の MCP ツールを通じてコマンドを実行する。既存の CPU・HIP 固定試験も同じキューで動く。
+Linux と macOS に対応する Codex 拡張。普段の Codex CLI から、実機の Host に自然言語で作業を依頼できる。Host は独立した Codex を起動し、作業用の MCP ツールを通じてコマンドを実行する。CPU と GPU（Linux は HIP、macOS は Metal）の固定試験も同じキューで動く。
+
+## 検証と再試行の PoC
+
+[HANDOFF 第9節](HANDOFF.md) の試行管理は専用の模擬 Host で試せる。試験の条件、指標名、合格基準は Host 起動時の JSON で指定する。[FPS 下限の例](examples/mock-fps.json) は 199.9、200.0 の順に値を返し、2 回目で合格する。[レイテンシー上限の例](examples/mock-latency.json) は 15、11、9 ms の順で、3 回目に 10 ms 以下になる。どちらも固定データであり、実機の性能を示す数値ではない。
+
+初回の依頼だけで試行が自動的に進むことはない。次の例では初回に `retryable` が返る。2 回目を試すには、修正をコミットしてから同じ手順で再依頼する。
+
+端末 A でリポジトリのルートから起動する。保存先には所有者だけがアクセスできるディレクトリを使う。
+
+```bash
+cargo build --release --locked
+mkdir -p -m 700 .khermes
+./target/release/khermes mock-host "$PWD/.khermes" examples/mock-fps.json
+```
+
+端末 B で同じリポジトリから依頼する。MCP クライアントから接続する場合は、実行ファイルの引数に `mock-mcp` と端末 A の保存先の絶対パスを指定する。
+
+```bash
+KH=./target/release/khermes
+"$KH" call "$PWD/.khermes" host_capabilities '{}'
+"$KH" call "$PWD/.khermes" host_benchmark \
+  "{\"version\":1,\"run_id\":\"demo\",\"request_id\":\"demo-1\",\"commit\":\"$(git rev-parse HEAD)\",\"profile\":\"hip-benchmark\",\"timeout_sec\":30}"
+```
+
+模擬 Host では上記の 6 項目が必須。`run_id`、`request_id`、`profile` は英小文字・数字・ハイフン・アンダースコアで 1〜64 文字、`commit` は小文字の十六進数で 40 桁または 64 桁を指定する。`timeout_sec` は承認後の実行時間（1〜600 秒）に適用する。
+
+端末 A で依頼と commit を確認し、60 秒以内に `approve <task_id>` または `deny <task_id>` を入力する。端末 B で次の ID を登録時の値に置き換えて照会する。
+
+```bash
+"$KH" call "$PWD/.khermes" host_status '{"task_id":"ここにタスクIDを入力"}'
+```
+
+- `host_status` と `host_result` は同じ内容を返す。待機中と実行中は `run_state=pending`。
+- `state=succeeded` は試行の実行成功を表す。合格には `run_state=accepted` と `latest_commit` の一致を確認する。過去のタスクを照会した場合、`result` は指定した試行、`run_state` は最新の判定を示す。
+- `retryable` なら Main が修正を 1 件に絞り、その run で未使用の commit と保存先全体で未使用の `request_id`（例 `demo-2`）で再依頼する。初回と同じ `run_id`、プロファイル（模擬値を含む設定全体）、制限時間を使い、毎回承認を受ける。模擬 Host は SHA の形式と一致を検査する。Git オブジェクトの存在確認、チェックアウト、ビルドは行わない。
+- 3 回目も未達なら `exhausted` になる。改善案が尽きた場合は最新の `task_id` を `host_exhaust` に渡す。実行前または実行中の取消には `host_cancel` を使う。取消後は `cancelled`、承認拒否、期限切れ、実行結果不明の場合は `blocked` で停止する。
+- `.khermes/runs/<run_id>/state.json` に仕様と試行履歴、各試行の `<task_id>/benchmark.json` に証跡を保存する。再起動時に未完了の試行を `interrupted` に更新し、自動再送を止める。同じ依頼の再送には記録済みのタスクを返す。同じ `request_id` で内容を変更した依頼は拒否する。独立した試験には新しい `run_id` と `request_id` を使う。保存先ごとに終了分を含めて最大 1024 run を登録できる。
+- `host_capabilities` の `stats` に、同名プロファイルの終了済み run を分母とする初回・最終合格率、停止理由別件数、試行数、待ち時間を含む累積所要時間を返す。
+
+このモードは任意のコマンドを受け付けない。実機用の `host` と `mcp` は従来のセッション単位で動作する。永続化した試行管理との接続、専用 OS ユーザーによる証跡の保護、両 OS での Main/Sub の直接アクセス拒否の検証は残っている。
 
 ## 起動したフォルダを作業先にする
 
@@ -11,7 +51,7 @@ Linux と macOS に対応する Codex 拡張。普段の Codex CLI から、実�
 | macOS | Homebrew の Python 3.11 以降（`brew install python`） | `/usr/bin/sandbox-exec` と Command Line Tools（`xcode-select --install`） |
 | Linux | Python 3.11 以降（`/usr/bin/python3`） | Bubblewrap（`/usr/bin/bwrap`） |
 
-macOS では `/opt/homebrew/bin/python3`、`/usr/local/bin/python3` の順に探す。標準の Python は使わない。CPU 試験、作業依頼、継続、承認は両 OS で利用できる。HIP 試験と GPU 権限は Linux の ROCm 環境専用。macOS では共通設定の GPU 許可を無効にし、HIP の依頼を拒否する。
+macOS では `/opt/homebrew/bin/python3`、`/usr/local/bin/python3` の順に探す。標準の Python は使わない。CPU 試験、作業依頼、継続、承認は両 OS で利用できる。HIP 試験と作業依頼の GPU 権限は Linux の ROCm 環境専用。macOS では共通設定の GPU 許可を無効にし、HIP の依頼を拒否する。Mac の固定試験 `metal-copy` には毎回 Host 端末での手動承認が必要になる。
 
 **端末 A** で最初にインストールし、Host を起動しておく。
 
@@ -124,7 +164,19 @@ Host Codex の組み込みシェルとサブエージェントを無効にし、
 
 macOS では通常の端末で `cargo test --locked macos_workspace_isolation -- --ignored` を実行すると、作業先の読み書き制限、ループバック通信の遮断、C++ のビルドと実行をまとめて検証できる。
 
-GPU が利用できる Linux 端末での単体試験は次のとおり。
+### macOS の Metal 転送試験
+
+macOS でのビルドには Command Line Tools が必要。`build.rs` が `src/metal.m` を Clang でコンパイルし、Metal と Foundation をリンクする。
+
+`host_capabilities` の `metal` が `unverified` なら、既定のデバイスでコマンドキューの作成まで確認できたことを示す。`unavailable` の場合、`profiles` に `metal-copy` は含まれない。実際の転送を確認するには、Host 経由で `host_benchmark` に `profile=metal-copy` を指定するか、端末から直接次の単体試験を実行する。
+
+```bash
+./target/release/khermes run metal-copy
+```
+
+16 MiB の共有バッファを 2 個用意し、Metal の blit コマンドで 1 回ウォームアップしてから 32 回コピーする。各段階で GPU の完了と全バイトの一致を検査する。`elapsed_ns` は本計測のコマンド作成から完了待ちまでの時間で、照合時間は含まない。`copy_GB_s` はコピーしたバイト数をナノ秒で割った実効転送速度。合否はデータの一致と正常終了で決める。Linux の書き込み速度や推論 FPS とは直接比較できない。
+
+### Linux の HIP 書き込み試験
 
 ```bash
 ./target/release/khermes run hip-benchmark
@@ -134,7 +186,7 @@ GPU が利用できる Linux 端末での単体試験は次のとおり。
 
 ## Host の自動承認
 
-既定では CPU と HIP の各試験を手動承認する。指定した試験だけを自動で実行するには、Host を起動するときに許可リストを渡す。次の例では CPU と HIP を両方許可する。
+既定ではすべての固定試験を手動承認する。自動承認できるのは両 OS の `cpu-smoke` と Linux の `hip-benchmark`。macOS では許可リストの `hip-benchmark` を起動時に除外する。`metal-copy` は許可リストに指定できない。次の例は Linux で CPU と HIP を両方許可する。
 
 ```bash
 mkdir -p -m 700 .khermes-ipc
@@ -164,7 +216,7 @@ test -e khermes.toml || cp khermes.example.toml khermes.toml
 
 ## Main と Sub 2 個で実機試験を計画する
 
-起動中の Host とログイン済みの Codex CLI を使う。端末 A で Host を起動し、端末 B から次のコマンドを実行する。Host の起動手順は次節を参照。
+起動中の Host とログイン済みの Codex CLI を使う。端末 A で Host を起動し、端末 B から次のコマンドを実行する。Host の起動手順は次節を参照。現状の `team` は計画時に GPU 試験として HIP だけを案内する。次の例は Linux 用。macOS で Metal を測る場合は次節の `agent` を使う。
 
 ```bash
 ./target/agent/khermes team "$PWD/.khermes-ipc" '実機GPUのHIP書き込み速度と読み戻しを確認して'
@@ -188,7 +240,11 @@ mkdir -p -m 700 .khermes-ipc
 ```
 
 ```bash
-# 端末 B（プロジェクトのルートから実行）
+# 端末 B（プロジェクトのルートでビルドし、OS に合う依頼を一つ実行）
+cargo build --profile agent --locked
+# macOS
+./target/agent/khermes agent "$PWD/.khermes-ipc" 'Metal のバッファコピー速度を測り、読み戻し結果も報告して'
+# Linux
 ./target/agent/khermes agent "$PWD/.khermes-ipc" '実機のGPUでHIPの書き込み速度を測り、読み戻し結果も報告して'
 ```
 
@@ -196,13 +252,13 @@ mkdir -p -m 700 .khermes-ipc
 
 推論の開始前に Host への接続を確認する。Host が停止している場合は先に端末 A を起動する。
 
-モデルには引数なしの `host_capabilities`、`host_cpu_smoke`、`host_hip_benchmark` を提示する。非対話モードで MCP 呼び出しを開始できるよう、この 3 ツールだけに [Codex のツール別設定](https://developers.openai.com/codex/config-reference/) で `approval_mode = "approve"` を起動時に指定する。実機での承認方法は Host の許可リストで決まる。測定は 1 回の起動につき 1 件まで。試験の登録、状態照会、結果検証は Rust 側が行う。MCP の待機上限は 125 秒、Codex 全体は 220 秒。待機が切れた場合は Host 側の状態を確認してから再試行する。
+モデルには引数なしの `host_capabilities`、`host_cpu_smoke`、OS 別に `host_hip_benchmark`（Linux）または `host_metal_copy`（macOS）を提示する。非対話モードで MCP 呼び出しを開始できるよう、この 3 ツールだけに [Codex のツール別設定](https://developers.openai.com/codex/config-reference/) で `approval_mode = "approve"` を起動時に指定する。実機での承認方法は Host の許可リストで決まる。測定は 1 回の起動につき 1 件まで。試験の登録、状態照会、結果検証は Rust 側が行う。MCP の待機上限は 125 秒、Codex 全体は 220 秒。待機が切れた場合は Host 側の状態を確認してから再試行する。
 
 標準出力の JSON にはモデルによる説明 `agent_report` と実機の応答 `host` が含まれる。測定成否は `host.task` で確認する。機能照会だけなら `host.capabilities` が返る。モデルの説明文と数値の一致は自動判定しない。
 
 `codex exec` は一時ディレクトリで read-only、シェルツール無効、サブエージェント無効の設定で実行する。個人の config.toml は読み込まず、認証は既存の Codex ログインを使用する。実行用バイナリは稼働中の Host と分けて `cargo build --profile agent --locked` で作成できる。
 
-## 推論を使わず Codex app-server から HIP 試験を依頼する
+## 推論を使わず Codex app-server から GPU 試験を依頼する
 
 実機とサンドボックスで同じ作業ディレクトリを共有する場合の手順。専用の通信ディレクトリを両方から読み書きできるようにする。ビルドを終えてから Host を起動し、実行中はバイナリを置き換えない。共有バイナリと通信ファイルを変更できる利用者を信頼できる開発環境でのみ使用する。
 
@@ -216,12 +272,12 @@ mkdir -p -m 700 .khermes-ipc
 2. サンドボックス内の同じプロジェクトで次を実行する。新しい測定ごとに依頼 ID を変える。
 
    ```bash
-   ./target/release/khermes codex-benchmark "$PWD/.khermes-ipc" "hip-$(date +%s)"
+   ./target/release/khermes codex-benchmark "$PWD/.khermes-ipc" "gpu-$(date +%s)"
    ```
 
 3. 実機の Host 端末で依頼 ID、プロファイル、タスク ID を照合し、表示から 60 秒以内にその端末へ `approve <タスクID>` を入力する。拒否する場合は `deny <タスクID>` を入力する。
 
-4. 依頼側は標準エラーに状態変化を表示し、成功時は標準出力の JSON に `task.result.fill_GB_s` と `task.result.verified` を返す。承認期限切れ、拒否、検証失敗の場合は終了コードが非ゼロになる。待ち時間が上限に達してもタスクは自動で再登録しない。Host の状態は次で確認できる。
+4. 依頼側は標準エラーに状態変化を表示し、成功時は標準出力の JSON に OS 別の速度（Linux は `task.result.fill_GB_s`、macOS は `task.result.copy_GB_s`）と `task.result.verified` を返す。承認期限切れ、拒否、検証失敗の場合は終了コードが非ゼロになる。待ち時間が上限に達してもタスクは自動で再登録しない。Host の状態は次で確認できる。
 
    ```bash
    ./target/release/khermes call "$PWD/.khermes-ipc" host_status '{"task_id":"TASK_ID"}'
@@ -262,7 +318,7 @@ command = "/home/USER/k-hermes/target/release/khermes"
 args = ["mcp", "/home/USER/.khermes-poc"]
 ```
 
-MCP は stdio の JSON-RPC に対応する。上記の 2 ツールに加え、`host_capabilities`（引数なし）、`host_cancel`（task_id）、`host_benchmark`（request_id と profile=hip-benchmark）を提供する。登録時の timeout_sec は 1〜600 秒、既定値は 30 秒。同じ依頼 ID は同一 Host セッション内で重複排除する。上限は完了分を含め 1024 件。
+MCP は stdio の JSON-RPC に対応する。上記の 2 ツールに加え、`host_capabilities`（引数なし）、`host_cancel`（task_id）、`host_benchmark`（request_id と OS 別の profile=hip-benchmark または metal-copy）を提供する。登録時の timeout_sec は 1〜600 秒、既定値は 30 秒。同じ依頼 ID は同一 Host セッション内で重複排除する。上限は完了分を含め 1024 件。
 
 Host は専用ディレクトリをロックし、起動ごとに新しいサブディレクトリで要求と応答を交換する。状態遷移は標準エラーに記録する。Ctrl+D で終了する。再起動後は旧セッションの依頼を再実行せず、結果も引き継がない。通信が切れた場合は再登録の前に Host 側の記録を確認する。
 

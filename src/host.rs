@@ -35,6 +35,7 @@ fn valid(s:&str)->bool {
 }
 impl Queue {
     fn call(&mut self,req:&Value)->Result<Value,&'static str>{
+        if req.get("mock").is_some(){return Err("mock-mcp requires mock-host")}
         let empty=json!({});
         let args=req.get("arguments").unwrap_or(&empty);
         let map=args.as_object().ok_or("object required")?;
@@ -103,7 +104,8 @@ impl Queue {
                     _=>None,
                 };
                 let request=args["request_id"].as_str().filter(|s|valid(s)).ok_or("invalid request_id")?;
-                let profile=if job.is_some() {"codex"} else if name=="host_execute" {"cpu-smoke"} else {"hip-benchmark"};
+                let profile=if job.is_some() {"codex"} else if name=="host_execute" {"cpu-smoke"} else if cfg!(target_os="macos") && args["profile"]=="metal-copy" {"metal-copy"}
+                    else {"hip-benchmark"};
                 if job.is_none() && args["profile"]!=profile {return Err("profile not allowed")}
                 if !cfg!(target_os="linux") && profile=="hip-benchmark" {
                     return Err("HIP requires Linux with ROCm");
@@ -250,13 +252,7 @@ pub fn serve(dir:&str, mut policy: Policy)->io::Result<()> {
     policy.profiles.remove("hip-benchmark");
     policy.jobs.validate_paths(std::path::Path::new(dir))?;
     let session=crate::ipc::Session::start(std::path::Path::new(dir))?;
-    let (tx,rx)=mpsc::sync_channel(8);
-    thread::spawn(move || {
-        let mut stdin=io::stdin().lock();
-        while let Ok(Some(line))=protocol::read(&mut stdin) {
-            if tx.send(line).is_err(){break}
-        }
-    });
+    let rx=terminal();
     eprintln!("Host ready at {dir} | auto_approve={:?} max_timeout_sec={}", policy.profiles, policy.timeout);
     if policy.jobs.registry.is_some() || !policy.jobs.roots.is_empty() {eprintln!("Host tasks: {}",policy.jobs.describe());}
     let mut queue=Queue { policy, tasks: Vec::new(), child: None, run: None };
@@ -269,6 +265,17 @@ pub fn serve(dir:&str, mut policy: Policy)->io::Result<()> {
         thread::sleep(Duration::from_millis(10));
     }
     Ok(())
+}
+
+pub fn terminal()->mpsc::Receiver<String> {
+    let (tx,rx)=mpsc::sync_channel(8);
+    thread::spawn(move || {
+        let mut stdin=io::stdin().lock();
+        while let Ok(Some(line))=protocol::read(&mut stdin) {
+            if tx.send(line).is_err(){break}
+        }
+    });
+    rx
 }
 
 #[cfg(test)]

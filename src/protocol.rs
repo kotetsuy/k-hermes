@@ -14,7 +14,7 @@ fn tools(bound:bool) -> Value {
     for (name,desc,profile) in [
         ("host_capabilities","Check OS and device access",None),
         ("host_execute","Queue a fixed CPU checksum test",Some("cpu-smoke")),
-        ("host_benchmark","Queue a verified HIP memory fill benchmark",Some("hip-benchmark")),
+        ("host_benchmark","Queue a fixed GPU test with readback verification",Some(if cfg!(target_os="macos") {"metal-copy"} else {"hip-benchmark"})),
         ("host_status","Read a task state and result",None),
         ("host_result","Read the final report and command status by task_id",None),
         ("host_cancel","Cancel a pending or running task",None)] {

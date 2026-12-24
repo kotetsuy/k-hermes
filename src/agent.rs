@@ -10,6 +10,9 @@ fn tools() -> Value {
     let entries = [
         ("host_capabilities", "Inspect Host OS and GPU access without running a test."),
         ("host_cpu_smoke", "Run the Host CPU checksum once and wait for manual approval and result."),
+        #[cfg(target_os="macos")]
+        ("host_metal_copy", "Run the macOS Metal buffer copy test once. Wait for manual approval and verified readback."),
+        #[cfg(not(target_os="macos"))]
         ("host_hip_benchmark", "Run the Host GPU HIP fill benchmark once. Waits for manual approval and verified readback. Reports effective GB/s."),
     ];
     let list: Vec<_> = entries.into_iter().map(|(name, description)| json!({
@@ -34,6 +37,8 @@ fn invoke(
             }
             return Ok(caps);
         }
+        #[cfg(target_os="macos")]
+        Some("host_metal_copy") => ("host_benchmark","metal-copy"),
         Some("host_hip_benchmark") => ("host_benchmark","hip-benchmark"),
         Some("host_cpu_smoke") => ("host_execute","cpu-smoke"),
         _ => return Err(io::Error::other("unknown tool")),
@@ -66,10 +71,13 @@ fn invoke(
     }
 }
 
-fn verified(task: &Value) -> bool {
+pub fn verified(task: &Value) -> bool {
     let r = &task["result"];
     task["state"] == "succeeded" && match task["profile"].as_str() {
         Some("hip-benchmark") => r["verified"] == true && r["fill_GB_s"].as_f64().is_some_and(|v|v>0.0),
+        Some("metal-copy") => r["verified"] == true && r["bytes_per_copy"] == 16777216 &&
+            r["iterations"] == 32 && r["elapsed_ns"].as_u64().is_some_and(|v|v>0) &&
+            r["copy_GB_s"].as_f64().is_some_and(|v|v>0.0),
         Some("cpu-smoke") => r["sum"] == 500000500000u64,
         _ => false,
     }
@@ -121,7 +129,11 @@ fn execute(base: &Path, prompt: &str, id: &str, work: &Path, team: bool) -> io::
             // The separate Host still requires manual confirmation for each test.
             "-c","mcp_servers.khermes.tools.host_capabilities.approval_mode=\"approve\"",
             "-c","mcp_servers.khermes.tools.host_cpu_smoke.approval_mode=\"approve\"",
-            "-c","mcp_servers.khermes.tools.host_hip_benchmark.approval_mode=\"approve\"",
+            "-c",if cfg!(target_os="macos") {
+                "mcp_servers.khermes.tools.host_metal_copy.approval_mode=\"approve\""
+            } else {
+                "mcp_servers.khermes.tools.host_hip_benchmark.approval_mode=\"approve\""
+            },
             "-c","mcp_servers.khermes.required=true",
             "-c","mcp_servers.khermes.tool_timeout_sec=125"])
         .arg("-c").arg(format!("mcp_servers.khermes.command={binary}"))

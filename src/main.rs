@@ -9,6 +9,9 @@ mod agent;
 mod backend;
 mod codex;
 mod host;
+mod contract;
+mod run_state;
+mod validator;
 mod ipc;
 mod protocol;
 
@@ -41,6 +44,11 @@ fn main() -> io::Result<()> {
                 std::process::exit(1)
             }
         },
+        ["mock-host", dir, profile] => return run_state::serve(dir, profile),
+        ["mock-mcp", dir] => return protocol::dispatch(contract::tools(), |params| {
+            let req=serde_json::json!({"name":params["name"],"arguments":params["arguments"],"mock":true});
+            ipc::call(std::path::Path::new(dir),&req)
+        }),
         ["host"] => {
             use std::os::unix::fs::DirBuilderExt;
             let dir=directory::bridge()?;
@@ -63,7 +71,7 @@ fn main() -> io::Result<()> {
             }
         }
         _ => return Err(io::Error::other(
-            "khermes [chat [DIR]] | sandbox-check DIR | team DIR PROMPT | agent DIR PROMPT | codex-check | codex-benchmark DIR REQUEST_ID | capabilities | run cpu-smoke|hip-benchmark | host [DIR [--auto-approve PROFILES | --config FILE]] | mcp DIR | call DIR TOOL JSON"
+            "khermes mock-host DIR PROFILE.json | mock-mcp DIR | [chat [DIR]] | sandbox-check DIR | team DIR PROMPT | agent DIR PROMPT | codex-check | codex-benchmark DIR REQUEST_ID | capabilities | run cpu-smoke|hip-benchmark|metal-copy | host [DIR [--auto-approve PROFILES | --config FILE]] | mcp DIR | call DIR TOOL JSON"
         )),
     }
     Ok(())
