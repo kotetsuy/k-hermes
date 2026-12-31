@@ -120,6 +120,7 @@ impl Queue {
                         let previous=self.tasks.iter().find(|t|t.id==prior && t.binding.as_deref()==binding && t.state=="succeeded")
                             .ok_or("need a successful Host task in this session")?;
                         let mut job=previous.job.clone().ok_or("cannot continue a fixed test")?;
+                        if job.develop {return Err("start a new development task from the intended HEAD")}
                         job.parent=Some(prior.into());
                         job.context=format!("{}\n{}",job.prompt,previous.result["report"].as_str().unwrap_or(""));
                         job.prompt=crate::jobs::prompt(args)?;
@@ -181,6 +182,9 @@ impl Queue {
             "queued" if matches!(t.approval,"allowlist"|"workspace_policy") => start(t, &mut self.child, &mut self.run)?,
             "queued"=>{
                 t.transition("awaiting_approval");
+                if t.job.as_ref().is_some_and(|job|job.develop) {
+                    eprintln!("自動開発: 信頼できる Git リポジトリのみ承認してください。Host 権限で Git 操作と worktree 作成を行い、選択した Rust ソースを Codex に送信します。Sub 最大8体、テストは隔離実行、元のブランチは変更しません。");
+                }
                 if t.job.as_ref().is_some_and(|job|job.xcode) {
                     eprintln!("警告: Xcode は隔離外で動作します。ビルドスクリプトは Mac のユーザー権限で実行され、ネットワーク、署名、実機へのインストールが可能です。信頼するプロジェクトと依頼だけ承認してください。");
                 }

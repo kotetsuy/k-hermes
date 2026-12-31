@@ -23,6 +23,14 @@ impl Run {
         job.check_root()?;
         let run = Self::temporary(&std::env::temp_dir())?;
         let dir = &run.0;
+        if job.develop {
+            let mut cmd = Command::new("python3");
+            cmd.args(["-I", "-c", include_str!("develop.py"), "--"])
+                .arg(&job.prompt).current_dir(&job.root)
+                .stdout(fs::File::create(dir.join("development"))?)
+                .stderr(fs::File::create(dir.join("development-errors"))?);
+            return Ok((run, cmd));
+        }
         let binary = serde_json::to_string(&std::env::current_exe()?)?;
         let args = json!(["workspace-mcp",dir]);
         fs::write(dir.join("scope"),json!({"root":job.root,"write":job.write,"gpu":job.gpu,"xcode":job.xcode}).to_string())?;
@@ -58,6 +66,17 @@ impl Run {
     }
 
     pub fn result(&self, ok:bool) -> Value {
+        if let Ok(log) = fs::read_to_string(self.0.join("development")) {
+            let report = log.lines().last().and_then(|s|serde_json::from_str::<Value>(s).ok());
+            if let Some(data) = report {
+                if ok && data["status"]=="passed" && data["commit"].is_string() {
+                    return json!({"report":data.to_string(),"development":data});
+                }
+                return json!({"error":"development failed","development":data});
+            }
+            let errors = fs::read_to_string(self.0.join("development-errors")).unwrap_or_default();
+            return json!({"error":"development failed","detail":errors.lines().last().unwrap_or("").chars().take(512).collect::<String>()});
+        }
         let last = fs::read(self.0.join("last")).ok()
             .and_then(|b|serde_json::from_slice::<Value>(&b).ok());
         let answer = fs::read_to_string(self.0.join("answer")).unwrap_or_default();

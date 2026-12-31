@@ -22,6 +22,7 @@ pub struct Job {
     pub write: bool,
     pub gpu: bool,
     pub xcode: bool,
+    pub develop: bool,
     pub parent: Option<String>,
     pub context: String,
     pub manual: bool,
@@ -81,6 +82,7 @@ impl Settings {
     pub fn describe(&self) -> Value {
         json!({"mode":if self.registry.is_some() {"current_directory"} else {"fixed"},
             "workspaces":self.roots.keys().collect::<Vec<_>>(),
+            "develop":if !matches!(self.write.as_str(),"allow"|"ask") || !matches!(self.read.as_str(),"allow"|"ask") {"deny"} else {"ask"},
             "permissions":{"workspace_read":self.read,"workspace_write":self.write,
                 "xcode":if self.xcode {"ask"} else {"deny"},"gpu":self.gpu,"network":"deny","sudo":"deny"}})
     }
@@ -107,11 +109,13 @@ impl Settings {
         let name=root.file_name().and_then(|n|n.to_str()).ok_or("invalid directory name")?;
         let mut write = false;
         let mut xcode = false;
+        let mut develop = false;
         let mut gpu = false;
         if let Some(value) = args.get("capabilities") {
             for cap in value.as_array().ok_or("invalid capabilities")? {
                 match cap.as_str() {
                     Some("workspace_write") if !write => write=true,
+                    Some("develop") if !develop => develop=true,
                     Some("xcode") if !xcode => xcode=true,
                     Some("gpu") if !gpu => gpu=true,
                     _ => return Err("unsupported or duplicate capability"),
@@ -121,7 +125,10 @@ impl Settings {
         if xcode && (!self.xcode || !write) {
             return Err("Xcode requires macOS, permissions.xcode=ask and workspace_write");
         }
-        let mut manual = xcode;
+        if develop && (!write || gpu || xcode) {
+            return Err("develop requires workspace_write without gpu or xcode");
+        }
+        let mut manual = xcode || develop;
         for (requested,rule) in [(true,&self.read),(write,&self.write),(gpu,&self.gpu)] {
             if requested {
                 match rule.as_str() {
@@ -131,7 +138,7 @@ impl Settings {
                 }
             }
         }
-        Ok(Job {workspace:name.into(),root:root.to_owned(),identity,prompt:prompt(args)?,write,gpu,xcode,
+        Ok(Job {workspace:name.into(),root:root.to_owned(),identity,prompt:prompt(args)?,write,gpu,xcode,develop,
             manual,parent:None,context:String::new()})
     }
 }
@@ -148,7 +155,7 @@ pub fn prompt(args:&Value) -> Result<String,&'static str> {
 impl Job {
     pub fn view(&self) -> Value {
         json!({"workspace":self.workspace,"directory":self.root,"task":self.prompt,"workspace_write":self.write,
-            "xcode":self.xcode,"gpu":self.gpu,"parent_task_id":self.parent})
+            "develop":self.develop,"xcode":self.xcode,"gpu":self.gpu,"parent_task_id":self.parent})
     }
 
     pub fn check_root(&self) -> io::Result<()> {
@@ -176,4 +183,23 @@ fn xcode_requires_explicit_policy_write_and_manual_approval() {
     assert!(job.manual && job.xcode);
     args["capabilities"]=json!(["xcode"]);
     assert!(settings.new_job(&args,None).is_err());
+}
+
+#[test]
+fn development_always_requires_write_and_manual_approval() {
+    let root = std::env::current_dir().unwrap();
+    let mut config = json!({"workspace":{"roots":[root]},
+        "permissions":{"workspace_read":"allow","workspace_write":"allow","gpu":"allow"}});
+    let mut args = json!({"workspace":root.file_name().unwrap().to_str().unwrap(),
+        "task":"add tests","capabilities":["workspace_write","develop"]});
+    let settings = Settings::parse(&config).unwrap();
+    let job = settings.new_job(&args, None).unwrap();
+    assert!(job.develop && job.write && job.manual && !job.gpu);
+    config["permissions"]["workspace_write"] = json!("deny");
+    assert!(Settings::parse(&config).unwrap().new_job(&args, None).is_err());
+    for caps in [json!(["develop"]), json!(["develop","workspace_write","gpu"]),
+                 json!(["workspace_write","develop","develop"])] {
+        args["capabilities"] = caps;
+        assert!(settings.new_job(&args, None).is_err());
+    }
 }

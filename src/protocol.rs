@@ -39,14 +39,14 @@ fn tools(bound:bool) -> Value {
         {"required":["version","run_id","commit","timeout_sec"],"properties":{"request_id":persistent["request_id"]}}
     ]);
     for (name, description) in [
-        ("host_task","Delegate natural-language work to Host Codex. First check host_capabilities for workspace names. For native Xcode builds, signing or iPhone deployment request both workspace_write and xcode if xcode is ask. Requires manual Host approval. Request gpu only as needed. Poll host_status until terminal, then read host_result."),
+        ("host_task","Delegate work to Host. For Rust code changes use capabilities [workspace_write, develop] with just the goal. The Host plans files and worker count, tests a detached commit and leaves the original branch unchanged. First check host_capabilities for workspace names. For native Xcode builds, signing or iPhone deployment request both workspace_write and xcode if xcode is ask. Requires manual Host approval. Request gpu only as needed. Poll host_status until terminal, then read host_result."),
         ("host_continue","Continue a successful host_task by task_id with its workspace, permissions and last report. Supply a NEW request_id. Poll host_status for the new task.")
     ] {
         let mut props=json!({"task":{"type":"string","minLength":1,"maxLength":4096},
             "request_id":id,"timeout_sec":{"type":"integer","minimum":1,"maximum":3600}});
         let key=if name=="host_task" {
             if !bound {props["workspace"]=json!({"type":"string","description":"Workspace name only. It is already the working directory. Use root-relative paths in task without repeating the workspace name."});}
-            props["capabilities"]=json!({"type":"array","uniqueItems":true,"items":{"type":"string","enum":["workspace_write","gpu","xcode"]}});
+            props["capabilities"]=json!({"type":"array","uniqueItems":true,"items":{"type":"string","enum":["workspace_write","gpu","xcode","develop"]}});
             "workspace"
         } else {
             props["task_id"]=id.clone();

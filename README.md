@@ -264,6 +264,16 @@ test -e khermes.toml || cp khermes.example.toml khermes.toml
 ./target/release/khermes call "$PWD/.khermes-ipc" host_capabilities '{}'
 ```
 
+## 通常チャットで Rust の開発を依頼する
+
+更新済みの `khermes host` を起動し、別の端末で対象の Git リポジトリ直下から `khermes` を起動する。例として「double のオーバーフロー時に u32::MAX を返すようにし、境界値の結合テストを追加して」と依頼できる。ファイル名や人数の指定は不要。質問や調査、ビルドのみの依頼には従来の経路を使う。
+
+1. チャットの Main が依頼を解釈し、対象の Rust 開発には `host_task` の `workspace_write` と `develop` を選ぶ。Host は読み書き権限を確認し、常に手動承認を求める。Git と worktree 操作は Host 権限で実行するため、信頼できるリポジトリに限る。
+2. 起点は承認後の HEAD。ルートに `Cargo.toml` と `Cargo.lock` が必要。Main が追跡済みの `src/` と `tests/` の Rust ファイル名とシンボル一覧を使い、変更対象と参照用ファイルを選ぶ。選択したソース全文を Codex に送る。1ファイルなら Main の別の編集ターンで処理し、Sub は起動しない。2〜8ファイルなら各1体に分担する。無効な計画や9件以上の変更案は統合前に停止する。
+3. テスト後にチャットで実行ディレクトリ、人数、統合コミット、成否を確認する。分担理由は `develop --board` の `plan` に残る。元のブランチへの取り込みは手動。自動開発の続きは対象の HEAD を確認して新規依頼する。GPU と Xcode の同時指定はできない。
+
+明示的に自動分担を実行するには `khermes develop '変更内容'` を使う。この直接起動は従来どおりローカルで実行する。対象を手動指定する方法は次節を参照。
+
 ## Main と最大8体の Sub で開発し、自動検証する
 
 K-Hermes のリポジトリ直下で使う。Python 3.9 以降、Git のコミット設定、ログイン済みの Codex CLI、Rust と Cargo の依存関係が必要。最初に `cargo build --release --locked` を実行する。
@@ -274,7 +284,7 @@ K-Hermes のリポジトリ直下で使う。Python 3.9 以降、Git のコミ�
   src/contract.rs tests/commit_format.rs
 ```
 
-- 担当ファイルは `src/` と `tests/` の Rust ファイルを合計1〜8件指定する。既存ディレクトリへの新規作成も可能。参照専用ファイルは `--context src/validator.rs` のように追加する。
+- 手動指定する担当ファイルは `src/` と `tests/` の Rust ファイルを合計1〜8件指定する。既存ディレクトリへの新規作成も可能。参照専用ファイルは `--context src/validator.rs` のように追加する。
 - 起点は実行時の HEAD。未コミットの変更は含めない。依頼と指定ファイルの全文を Codex に送るため、秘密情報は含めない。Main が分担と共通仕様を決めた後、ファイルごとに独立した `codex exec` を並列起動する。Sub ごとに同じ HEAD から専用の Git worktree を作る。シェルと再委任は無効で、Host MCP は登録しない。
 - Main 側が各 Sub の回答を担当ファイルに適用し、差分と申し送りを実行ごとの SQLite 共有ボードに記録する。2体以上の場合は全員の初稿が揃った時点で、同じ投稿一覧を各 Sub に渡す。各 Sub は他の変更との整合性を見て、自分の担当だけを1回修正できる。モデル呼び出しは Main 1回と各 Sub 2回（単独の場合は1回）。随時のチャットや再割り当ては行わない。
 - 各 Sub の確定版を個別にコミットし、全員が成功したら Main 側が親コミットと担当範囲を検査する。統合用 worktree で `git cherry-pick --no-commit` により1コミットにまとめ、各ファイルが担当者の確定版と一致することを確認する。Codex の読み取り専用プロファイルにビルド出力先の書き込み権限を加え、`cargo test --locked --offline` を実行する。失敗時は後続を中止する。生成コードはレビューし、信頼できるリポジトリで使う。
@@ -289,7 +299,7 @@ git -C "$RUN/integration" show HEAD
 ./target/release/khermes develop --check "$RUN"
 ```
 
-`--check` は実行時の判定と統合ツリーの現在の状態を照合する。コミットが変わった場合やソースに変更がある場合は失敗する。取り込む場合は確認したコミットを `git merge --ff-only <完全なコミットID>` で反映する。ボードは `board.sqlite3` に保存し、`--board` で時系列の JSON Lines として表示する。`draft` は初稿と申し送り、`ready` は確定版、`testing` は統合後の検証開始、`passed` と `failed` は当時の結果を表す。実行後に作業ツリーが不要になったら、差分を確認してから `for wt in "$RUN"/sub-*/worktree "$RUN/integration"; do git worktree remove "$wt"; done` で外せる。開発機能のオフライン回帰テストは `python3 -B tests/develop.py` で実行する。
+`--check` は実行時の判定と統合ツリーの現在の状態を照合する。コミットが変わった場合やソースに変更がある場合は失敗する。取り込む場合は確認したコミットを `git merge --ff-only <完全なコミットID>` で反映する。ボードは `board.sqlite3` に保存し、`--board` で時系列の JSON Lines として表示する。`draft` は初稿と申し送り、`ready` は確定版、`testing` は統合後の検証開始、`passed` と `failed` は当時の結果を表す。実行後に作業ツリーが不要になったら、単独編集の場合は `git worktree remove "$RUN/main-edit/worktree"` と `git worktree remove "$RUN/integration"` を使う。並列開発の場合は差分を確認してから `for wt in "$RUN"/sub-*/worktree "$RUN/integration"; do git worktree remove "$wt"; done` で外せる。開発機能のオフライン回帰テストは `python3 -B tests/develop.py` で実行する。
 
 ## Main と Sub 2 個で実機試験を計画する
 

@@ -94,6 +94,51 @@ class Development(unittest.TestCase):
         self.assertEqual(len(dev.Board(self.run_dir).read("failed")), 2)
         self.assertFalse(dev.Board(self.run_dir).read("ready"))
 
+    def rust_project(self):
+        for name in ("Cargo.toml", "Cargo.lock"):
+            (self.tree / name).touch()
+        dev.git(self.tree, "add", ".")
+        self.commit = self.save()
+
+    def test_automatic_solo_and_parallel(self):
+        self.rust_project()
+        for count in (1, 2, 8):
+            with self.subTest(count=count):
+                run = self.run_dir / str(count)
+                run.mkdir()
+                args = SimpleNamespace(goal="improve", files=[], context=[])
+                files = ["src/a.rs"] + [f"src/t{i}.rs" for i in range(1, count)]
+
+                def answer(folder, name, prompt, schema):
+                    if name == "main":
+                        self.assertIn('"src/a.rs": ["a"]', prompt)
+                        return dict(tasks=[dict(path=p, assignment="edit") for p in files],
+                                    context=[], reason="split")
+                    if name == "review":
+                        self.assertGreater(count, 1)
+                        return dict(edits=[], message="ok")
+                    before = "fn a() {}" if folder.name in ("main-edit", "sub-1") else ""
+                    return dict(edits=[dict(before=before, after="fn b() {}")], message="draft")
+
+                with patch.object(dev, "ask", answer):
+                    heads = dev.develop(run, self.tree, args)
+                self.assertEqual(len(heads), count)
+                self.assertEqual(args.files, files)
+                plan = dev.Board(run).read("plan")[0]["data"]
+                self.assertEqual(plan["sub_count"], 0 if count == 1 else count)
+                self.assertEqual(len(list(run.glob("sub-*"))), plan["sub_count"])
+                dev.snapshot(self.tree, self.commit)
+
+    def test_reject_invalid_auto_plan_before_workers(self):
+        self.rust_project()
+        for paths in ([], ["../outside.rs"], ["src/a.rs"] * 2,
+                      [f"src/{i}.rs" for i in range(9)]):
+            plan = dict(tasks=[dict(path=p, assignment="edit") for p in paths],
+                        context=[], reason="invalid")
+            with patch.object(dev, "ask", return_value=plan), self.assertRaises(ValueError):
+                dev.auto_plan(self.run_dir, self.tree, SimpleNamespace(goal="test", files=[], context=[]))
+        dev.snapshot(self.tree, self.commit)
+
     def test_failed_test_stops_gpu(self):
         # Keep Git checks real while replacing the test subprocess.
         real = subprocess.run
