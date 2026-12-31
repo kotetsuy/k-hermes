@@ -14,7 +14,8 @@ fn tools(bound:bool) -> Value {
     for (name,desc,profile) in [
         ("host_capabilities","Check OS and device access",None),
         ("host_execute","Queue a fixed CPU checksum test",Some("cpu-smoke")),
-        ("host_benchmark","Queue a fixed GPU test with readback verification",Some(if cfg!(target_os="macos") {"metal-copy"} else {"hip-benchmark"})),
+        ("host_benchmark","Queue a fixed GPU test. Include version, run_id, commit and timeout_sec for persistent manually approved attempts. Commit is a label only. Only run_state accepted passes.",Some(if cfg!(target_os="macos") {"metal-copy"} else {"hip-benchmark"})),
+        ("host_exhaust","Stop a retryable benchmark using its latest task_id",None),
         ("host_status","Read a task state and result",None),
         ("host_result","Read the final report and command status by task_id",None),
         ("host_cancel","Cancel a pending or running task",None)] {
@@ -27,6 +28,16 @@ fn tools(bound:bool) -> Value {
         list.push(json!({"name":name,"description":desc,"inputSchema":{"type":"object",
             "additionalProperties":false,"properties":properties,"required":required}}));
     }
+    let benchmark=list.iter_mut().find(|tool|tool["name"]=="host_benchmark").unwrap();
+    let schema=&mut benchmark["inputSchema"];
+    let persistent=crate::contract::benchmark_fields();
+    for key in ["version","run_id","commit"] {
+        schema["properties"][key]=persistent[key].clone();
+    }
+    schema["oneOf"]=json!([
+        {"not":{"anyOf":[{"required":["version"]},{"required":["run_id"]},{"required":["commit"]}]}},
+        {"required":["version","run_id","commit","timeout_sec"],"properties":{"request_id":persistent["request_id"]}}
+    ]);
     for (name, description) in [
         ("host_task","Delegate natural-language work to Host Codex. First check host_capabilities for workspace names. For native Xcode builds, signing or iPhone deployment request both workspace_write and xcode if xcode is ask. Requires manual Host approval. Request gpu only as needed. Poll host_status until terminal, then read host_result."),
         ("host_continue","Continue a successful host_task by task_id with its workspace, permissions and last report. Supply a NEW request_id. Poll host_status for the new task.")

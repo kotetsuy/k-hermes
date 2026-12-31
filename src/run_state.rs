@@ -1,8 +1,10 @@
-// The mock Host has no command runner or access to the real Host allowlist.
+// Shared durable state machine. Only Native owns a worker process.
+mod native;
 use crate::{
     contract::{Profile, Request, FILE, LIMIT},
     ipc, validator,
 };
+pub use native::Native;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -63,6 +65,25 @@ struct Attempt {
     elapsed_ms: u64,
 }
 impl Attempt {
+    fn record(&mut self, root: &Path, p: &Profile, value: Value, correct: bool) -> io::Result<()> {
+        let id = &self.request.run_id;
+        let dir = root.join(id).join(&self.task_id);
+        mkdir(&dir)?;
+        let data = json!({"task_id":self.task_id,"commit":self.request.commit,"profile":p.profile,
+            "conditions":p.conditions,"correct":correct,"metrics":{(p.metric.clone()):value}});
+        save(&dir, FILE, &data)?;
+        self.artifact = Some(format!(
+            "{}/{id}/{}/{FILE}",
+            root.file_name().unwrap().to_string_lossy(),
+            self.task_id
+        ));
+        self.exit_code = Some(0);
+        self.state = Succeeded;
+        self.elapsed_ms = now().saturating_sub(self.created_ms);
+        self.validation =
+            validator::check(&dir.join(FILE), &self.request, &self.task_id, p, true, 0);
+        Ok(())
+    }
     fn active(&self) -> bool {
         matches!(self.state, Queued | AwaitingApproval | Running)
     }
@@ -105,12 +126,19 @@ impl Run {
     }
     fn view(&self, index: usize) -> Value {
         let t = &self.history[index];
-        json!({"task_id":t.task_id,"request_id":t.request.request_id,"commit":t.request.commit,
+        let mut view = json!({"task_id":t.task_id,"request_id":t.request.request_id,"commit":t.request.commit,
             "state":t.state,"run_id":t.request.run_id,"run_state":self.state(),
             "latest_task_id":self.last().task_id,"latest_commit":self.last().request.commit,
             "history":self.history,
-            "result":t.validation,"backend":"mock","artifact":t.artifact,"exit_code":t.exit_code,
-            "no_fix":self.no_fix})
+            "result":t.validation,"backend":self.contract["backend"],"artifact":t.artifact,"exit_code":t.exit_code,
+            "no_fix":self.no_fix});
+        if self.contract["backend"] == "native" {
+            view["commit_verified"] = json!(false);
+            view["profile"] = json!(t.request.profile);
+            view["benchmark"] = self.contract["profile"].clone();
+            view["approval"] = json!("manual");
+        }
+        view
     }
     fn persist(&self, root: &Path) -> io::Result<()> {
         save(&root.join(&self.last().request.run_id), "state.json", self)
@@ -125,23 +153,40 @@ struct Queue {
     root: PathBuf,
     profile: Profile,
     runs: BTreeMap<String, Run>,
-    pending: VecDeque<String>,
+    pending: VecDeque<(String, Instant)>,
+    backend: &'static str,
     since: Instant,
 }
 impl Queue {
     fn load(base: &Path, profile: Profile) -> io::Result<Self> {
-        let root = base.join("runs");
+        Self::open(base, profile, "mock", "runs")
+    }
+    fn open(
+        base: &Path,
+        profile: Profile,
+        backend: &'static str,
+        folder: &str,
+    ) -> io::Result<Self> {
+        let root = base.join(folder);
+        let mut queue = Self {
+            root: root.clone(),
+            backend,
+            profile,
+            runs: BTreeMap::new(),
+            pending: VecDeque::new(),
+            since: Instant::now(),
+        };
         if !root.try_exists()? {
-            mkdir(&root)?
+            return Ok(queue);
         }
         ipc::check(&root)?;
-        let mut runs = BTreeMap::new();
         let mut ids = std::collections::BTreeSet::new();
         for entry in fs::read_dir(&root)? {
             let path = entry?.path();
             ipc::check(&path)?;
             let mut run: Run = serde_json::from_str(&ipc::load(&path.join("state.json"))?)?;
-            if run.history.is_empty()
+            if run.contract["backend"] != backend
+                || run.history.is_empty()
                 || run.history.len() > LIMIT
                 || run.history.iter().any(|t| {
                     !t.request.valid()
@@ -161,17 +206,14 @@ impl Queue {
                 run.current().stop(Interrupted, "host_restart");
                 run.persist(&root)?;
             }
-            runs.insert(run.last().request.run_id.clone(), run);
+            queue.runs.insert(run.last().request.run_id.clone(), run);
         }
-        Ok(Self {
-            root,
-            profile,
-            runs,
-            pending: VecDeque::new(),
-            since: Instant::now(),
-        })
+        Ok(queue)
     }
     fn submit(&mut self, req: Request) -> io::Result<Value> {
+        self.submit_in(req, None)
+    }
+    fn submit_in(&mut self, req: Request, workspace: Option<&str>) -> io::Result<Value> {
         if !req.valid() {
             return Ok(json!({"error":"invalid benchmark request"}));
         }
@@ -181,18 +223,27 @@ impl Queue {
                 .iter()
                 .position(|t| t.request.request_id == req.request_id)
             {
-                return Ok(if run.history[i].request == req {
-                    run.view(i)
-                } else {
-                    json!({"error":"request_id conflict"})
-                });
+                return Ok(
+                    if run.history[i].request == req
+                        && run.contract["workspace"] == json!(workspace)
+                    {
+                        run.view(i)
+                    } else {
+                        json!({"error":"request_id conflict"})
+                    },
+                );
             }
         }
         if req.profile != self.profile.profile {
             return Ok(json!({"error":"profile unavailable"}));
         }
         let id = req.run_id.clone();
-        let spec = contract(&self.profile, &req);
+        let mut spec = contract(&self.profile, &req);
+        if self.backend == "native" {
+            spec["backend"] = json!(self.backend);
+            spec["workspace"] = json!(workspace);
+            spec["profile"] = native::settings(&self.profile);
+        }
         if let Some(run) = self.runs.get(&id) {
             if run.state() != "retryable"
                 || run.contract != spec
@@ -229,6 +280,10 @@ impl Queue {
         });
         // Publish only once the initial queued state is durable.
         if run.history.len() == 1 {
+            if !self.root.try_exists()? {
+                mkdir(&self.root)?;
+            }
+            ipc::check(&self.root)?;
             let staging = self
                 .root
                 .parent()
@@ -241,18 +296,17 @@ impl Queue {
         } else {
             run.persist(&self.root)?;
         }
-        self.pending.push_back(id);
+        self.pending.push_back((id, Instant::now()));
         Ok(run.view(run.history.len() - 1))
     }
-    fn stats(&self) -> Value {
+    fn stats(&self, workspace: Option<&str>) -> Value {
         let mut counts = BTreeMap::new();
         let mut stops = BTreeMap::new();
         let (mut first, mut passed, mut total, mut attempts, mut elapsed) = (0, 0, 0, 0, 0u64);
-        for r in self
-            .runs
-            .values()
-            .filter(|r| r.contract["profile"]["profile"] == self.profile.profile)
-        {
+        for r in self.runs.values().filter(|r| {
+            r.contract["profile"]["profile"] == self.profile.profile
+                && r.contract["workspace"] == json!(workspace)
+        }) {
             *counts.entry(r.state()).or_insert(0) += 1;
             attempts += r.history.len();
             elapsed += r.history.iter().map(|t| t.elapsed_ms).sum::<u64>();
@@ -285,7 +339,7 @@ impl Queue {
         match name {
             "host_capabilities" if args == &json!({}) || args.is_null() => {
                 return Ok(json!({
-                "backend":"mock","max_running":1,"profile":self.profile,"stats":self.stats()}))
+                "backend":"mock","max_running":1,"profile":self.profile,"stats":self.stats(None)}))
             }
             "host_benchmark" => {
                 return match serde_json::from_value(args.clone()) {
@@ -303,7 +357,7 @@ impl Queue {
             };
             if name == "host_cancel" && r.history[i].active() {
                 r.history[i].stop(Cancelled, "user_cancelled");
-                self.pending.retain(|x| x != id);
+                self.pending.retain(|(x, _)| x != id);
                 r.persist(&self.root)?;
             } else if name == "host_exhaust" {
                 if i + 1 != r.history.len() || r.state() != "retryable" {
@@ -318,7 +372,7 @@ impl Queue {
     }
 
     fn tick(&mut self, line: Option<&str>) -> io::Result<()> {
-        let Some(id) = self.pending.front() else {
+        let Some((id, _)) = self.pending.front() else {
             return Ok(());
         };
         let run = self.runs.get_mut(id).unwrap();
@@ -331,8 +385,18 @@ impl Queue {
                 t.approval =
                     json!({"task_id":t.task_id,"expires_ms":now()+60000,"decision":"pending"});
                 eprintln!(
-                    "Mock benchmark {} | approve {} or deny {} within 60s",
+                    "{} benchmark {} | {} | approve {} or deny {} within 60s",
+                    self.backend,
                     json!(t.request),
+                    if self.backend == "native" {
+                        format!(
+                            "fixed worker, commit unverified, {} >= {}",
+                            self.profile.metric,
+                            self.profile.minimum.unwrap()
+                        )
+                    } else {
+                        "fixed data".into()
+                    },
                     t.task_id,
                     t.task_id
                 );
@@ -354,22 +418,12 @@ impl Queue {
                     return Ok(());
                 }
             }
-            Running => {
+            Running if self.backend == "mock" => {
                 if elapsed >= Duration::from_secs(t.request.timeout_sec) {
                     t.stop(TimedOut, "attempt_timeout");
                 } else if elapsed >= Duration::from_millis(self.profile.delay_ms) {
-                    let dir = self.root.join(id).join(&t.task_id);
-                    mkdir(&dir)?;
                     let p = &self.profile;
-                    let data = json!({"task_id":t.task_id,"commit":t.request.commit,"profile":p.profile,
-                        "conditions":p.conditions,"correct":true,"metrics":{(p.metric.clone()):p.mock_values[n]}});
-                    save(&dir, FILE, &data)?;
-                    t.artifact = Some(format!("runs/{id}/{}/{FILE}", t.task_id));
-                    t.exit_code = Some(0);
-                    t.state = Succeeded;
-                    t.elapsed_ms = now().saturating_sub(t.created_ms);
-                    t.validation =
-                        validator::check(&dir.join(FILE), &t.request, &t.task_id, p, true, 0);
+                    t.record(&self.root, p, json!(p.mock_values[n]), true)?;
                 } else {
                     return Ok(());
                 }
@@ -482,9 +536,9 @@ mod tests {
                 assert!(q.submit(same).unwrap()["error"].is_string());
             }
             assert!(q.submit(req(4)).unwrap()["error"].is_string());
-            assert_eq!(q.stats()["attempts"], 3);
-            assert_eq!(q.stats()["first_pass_rate"], 0.);
-            assert_eq!(q.stats()["final_pass_rate"], if pass { 1. } else { 0. });
+            assert_eq!(q.stats(None)["attempts"], 3);
+            assert_eq!(q.stats(None)["first_pass_rate"], 0.);
+            assert_eq!(q.stats(None)["final_pass_rate"], if pass { 1. } else { 0. });
             fs::remove_dir_all(base).unwrap();
         }
     }

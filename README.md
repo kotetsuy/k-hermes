@@ -40,7 +40,35 @@ KH=./target/release/khermes
 - `.khermes/runs/<run_id>/state.json` に仕様と試行履歴、各試行の `<task_id>/benchmark.json` に証跡を保存する。再起動時に未完了の試行を `interrupted` に更新し、自動再送を止める。同じ依頼の再送には記録済みのタスクを返す。同じ `request_id` で内容を変更した依頼は拒否する。独立した試験には新しい `run_id` と `request_id` を使う。保存先ごとに終了分を含めて最大 1024 run を登録できる。
 - `host_capabilities` の `stats` に、同名プロファイルの終了済み run を分母とする初回・最終合格率、停止理由別件数、試行数、待ち時間を含む累積所要時間を返す。
 
-このモードは任意のコマンドを受け付けない。実機用の `host` と `mcp` は従来のセッション単位で動作する。永続化した試行管理との接続、専用 OS ユーザーによる証跡の保護、両 OS での Main/Sub の直接アクセス拒否の検証は残っている。
+## 実機での試行管理
+
+実機の `host` と `mcp` でも、模擬 Host と同じ 6 項目を指定すると試行履歴を保存できる。従来の `request_id`、`profile`、任意の `timeout_sec` だけの依頼は、セッション内の単発試験として動作する。
+
+端末 A で Host を起動する。性能下限を設ける場合は、起動前に [設定例](khermes.example.toml) の `[limits]` に `min_gb_s` を設定し、下の起動コマンドの末尾に `--config khermes.example.toml` を付ける。設定例では単発試験の自動承認も有効になるため、必要に応じて `auto_approve = []` に変更する。
+
+```bash
+cargo build --release --locked
+mkdir -p -m 700 .khermes/bridge
+./target/release/khermes host "$PWD/.khermes/bridge"
+```
+
+端末 B で利用可能な機能と判定基準を確認してから登録する。macOS の `metal-copy` はコピー速度、Linux の `hip-benchmark` は書き込み速度を GB/s で測る。既定の下限は 0 で、読み戻しが一致し、計測条件が正しく、速度が有限の正数なら合格する。
+
+```bash
+KH=./target/release/khermes
+DIR="$PWD/.khermes/bridge"
+"$KH" call "$DIR" host_capabilities '{}'
+PROFILE=metal-copy
+if [ "$(uname -s)" = Linux ]; then PROFILE=hip-benchmark; fi
+"$KH" call "$DIR" host_benchmark \
+  "{\"version\":1,\"run_id\":\"gpu-demo\",\"request_id\":\"gpu-demo-1\",\"commit\":\"$(git rev-parse HEAD)\",\"profile\":\"$PROFILE\",\"timeout_sec\":30}"
+```
+
+- 試行ごとに端末 A で 60 秒以内に `approve <task_id>` または `deny <task_id>` を入力する。HIP の単発試験を自動承認していても、履歴を保存する試行は手動承認が必要。通常の Host タスクと合わせて同時実行は 1 件。
+- 端末 B で `"$KH" call "$DIR" host_status '{"task_id":"取得したID"}'` を実行する。合否は `run_state`、速度は `result.actual`、統計は `host_capabilities` の `benchmark.stats` で確認する。
+- 下限未達で `retryable` になった場合だけ、同じ run・条件で新しい commit と request_id を指定して再依頼できる。初回を含め最大 3 回。修正を打ち切る場合は最新の task_id で `host_exhaust` を呼ぶ。取消は `host_cancel` を使う。
+- 保存先は `DIR/native-runs/<run_id>/state.json` と各試行の `<task_id>/benchmark.json`。模擬用の `runs` とは別に最大 1024 run を保持する。再起動で未完了の試行は `interrupted` になり、同じ依頼を送っても自動再実行しない。
+- **commit は申告値**。実行するのは Host に組み込まれた固定試験で、指定した Git オブジェクトの取得やビルドは行わない。結果に `commit_verified=false` を返す。専用 OS ユーザーによる証跡の保護と両 OS での直接アクセス拒否の検証は残っている。
 
 ## 起動したフォルダを作業先にする
 
@@ -186,7 +214,7 @@ macOS でのビルドには Command Line Tools が必要。`build.rs` が `src/m
 
 ## Host の自動承認
 
-既定ではすべての固定試験を手動承認する。自動承認できるのは両 OS の `cpu-smoke` と Linux の `hip-benchmark`。macOS では許可リストの `hip-benchmark` を起動時に除外する。`metal-copy` は許可リストに指定できない。次の例は Linux で CPU と HIP を両方許可する。
+既定ではすべての固定試験を手動承認する。単発試験で自動承認できるのは両 OS の `cpu-smoke` と Linux の `hip-benchmark`。macOS では許可リストの `hip-benchmark` を起動時に除外する。`metal-copy` は許可リストに指定できない。次の例は Linux で CPU と HIP を両方許可する。
 
 ```bash
 mkdir -p -m 700 .khermes-ipc
@@ -318,7 +346,7 @@ command = "/home/USER/k-hermes/target/release/khermes"
 args = ["mcp", "/home/USER/.khermes-poc"]
 ```
 
-MCP は stdio の JSON-RPC に対応する。上記の 2 ツールに加え、`host_capabilities`（引数なし）、`host_cancel`（task_id）、`host_benchmark`（request_id と OS 別の profile=hip-benchmark または metal-copy）を提供する。登録時の timeout_sec は 1〜600 秒、既定値は 30 秒。同じ依頼 ID は同一 Host セッション内で重複排除する。上限は完了分を含め 1024 件。
+MCP は stdio の JSON-RPC に対応する。上記の 2 ツールに加え、`host_capabilities`（引数なし）、`host_cancel`（task_id）、`host_benchmark`（request_id と OS 別の profile=hip-benchmark または metal-copy）を提供する。単発試験の timeout_sec は 1〜600 秒、既定値は 30 秒。同じ依頼 ID は同一 Host セッション内で重複排除する。上限は完了分を含め 1024 件。
 
 Host は専用ディレクトリをロックし、起動ごとに新しいサブディレクトリで要求と応答を交換する。状態遷移は標準エラーに記録する。Ctrl+D で終了する。再起動後は旧セッションの依頼を再実行せず、結果も引き継がない。通信が切れた場合は再登録の前に Host 側の記録を確認する。
 

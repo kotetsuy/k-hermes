@@ -9,3 +9,5 @@ auto_approve = [
 [limits]
 max_concurrent = 1
 timeout_sec = 600
+# Minimum throughput for persistent GPU attempts only (GB/s).
+min_gb_s = 0.0

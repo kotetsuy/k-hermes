@@ -8,11 +8,12 @@ pub struct Policy {
     pub jobs: crate::jobs::Settings,
     pub profiles: BTreeSet<String>,
     pub timeout: u64,
+    pub min_gb_s: f64,
 }
 
 impl Default for Policy {
     fn default() -> Self {
-        Self { jobs: Default::default(), profiles: BTreeSet::new(), timeout: 600 }
+        Self { jobs: Default::default(), profiles: BTreeSet::new(), timeout: 600, min_gb_s: 0.0 }
     }
 }
 
@@ -80,7 +81,11 @@ impl Policy {
             policy.add(name.as_str().ok_or_else(invalid)?)?;
         }
         if let Some(limits) = config.get("limits") {
-            check_keys(limits, &["max_concurrent","timeout_sec"])?;
+            check_keys(limits, &["max_concurrent","timeout_sec","min_gb_s"])?;
+            if let Some(min) = limits.get("min_gb_s") {
+                policy.min_gb_s = min.as_f64().filter(|n| n.is_finite() && *n >= 0.0)
+                    .ok_or_else(||io::Error::other("min_gb_s must be nonnegative"))?;
+            }
             if limits.get("max_concurrent").is_some_and(|n| n.as_u64() != Some(1)) {
                 return Err(io::Error::other("max_concurrent must be 1"));
             }
@@ -111,7 +116,7 @@ mod tests {
     #[test]
     fn rejects_invalid_config() {
         let base = json!({"approval":{"mode":"allowlist","auto_approve":["cpu-smoke"]}});
-        for limits in [json!({"max_concurrent":2}),json!({"timeout_sec":0}),
+        for limits in [json!({"min_gb_s":-1}),json!({"min_gb_s":"0"}),json!({"max_concurrent":2}),json!({"timeout_sec":0}),
                        json!({"timeout_sec":3601}),json!({"unknown":true})] {
             let mut v = base.clone();
             v["limits"] = limits;

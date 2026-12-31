@@ -73,6 +73,15 @@ impl Request {
     }
 }
 
+pub fn benchmark_fields() -> Value {
+    let id = json!({"type":"string","pattern":"^[a-z0-9_-]{1,64}$"});
+    json!({
+            "version":{"const":1,"type":"integer"},"request_id":id,"run_id":id,
+            "profile":id,
+            "timeout_sec":{"type":"integer","minimum":1,"maximum":600},
+            "commit":{"type":"string","pattern":"^[a-f0-9]{40}([a-f0-9]{24})?$"}})
+}
+
 pub fn tools() -> Value {
     let id = json!({"type":"string","pattern":"^[a-z0-9_-]{1,64}$"});
     let task = json!({"task_id":id});
@@ -86,11 +95,7 @@ pub fn tools() -> Value {
         (
             "host_benchmark",
             "Submit a mock benchmark. Retry only retryable runs with a new commit and request_id.",
-            json!({
-            "version":{"const":1,"type":"integer"},"request_id":id,"run_id":id,
-            "profile":id,
-            "timeout_sec":{"type":"integer","minimum":1,"maximum":600},
-            "commit":{"type":"string","pattern":"^[a-f0-9]{40}([a-f0-9]{24})?$"}}),
+            benchmark_fields(),
         ),
         (
             "host_status",

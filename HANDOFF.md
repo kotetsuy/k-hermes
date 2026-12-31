@@ -1,7 +1,7 @@
 # K-Hermes — HANDOFF
 
-更新日: 2026-12-24
-状態: 実機用の固定試験と模擬 Host の試行管理を実装。両者の統合と両 OS での受入検証は未完了。
+更新日: 2026-12-31
+状態: 実機の固定試験と模擬 Host で試行管理を共通化。実機 GPU を使う両 OS の受入検証と commit の照合が残っている。
 
 ## 現在の実装と設計案の違い
 
@@ -10,9 +10,9 @@
 | 項目 | 実機用 `host` / `mcp` | 模擬用 `mock-host` / `mock-mcp` |
 |---|---|---|
 | `host_benchmark` | Linux の `hip-benchmark`、macOS の `metal-copy`。Rust が固定試験を直接実行 | 起動時の JSON に定義した固定値を試行順に使用 |
-| 登録引数 | `request_id`、`profile`、任意の `timeout_sec` | `version=1`、`run_id`、`request_id`、`commit`、`profile`、`timeout_sec` がすべて必須 |
-| 承認 | Metal は常に手動。HIP は許可リストで自動承認可能 | 試行ごとに手動承認 |
-| 判定と復旧 | 各試験の実行結果と読み戻しを確認。依頼の重複排除はセッション内のみ | 最大 3 回。判定と履歴を保存し、再起動後も同じ依頼を重複実行しない |
+| 登録引数 | 試行管理は右と同じ 6 項目。単発は `request_id`、`profile`、任意の `timeout_sec` | `version=1`、`run_id`、`request_id`、`commit`、`profile`、`timeout_sec` がすべて必須 |
+| 承認 | 試行管理は毎回手動。単発 HIP のみ許可リストで自動承認可能 | 試行ごとに手動承認 |
+| 判定と復旧 | 試行管理は最大 3 回、読み戻しと GB/s 下限で判定。`native-runs` で復旧。単発はセッション内のみ | 最大 3 回。判定と履歴を保存し、再起動後も同じ依頼を重複実行しない |
 
 模擬用の `hip-benchmark` は [FPS の固定値](examples/mock-fps.json) を使う。実機の同名試験が測るのは書き込み速度（GB/s）であり、FPS の判定基準は適用しない。
 
@@ -251,6 +251,8 @@ PoC 完了には上記に加え、両OSの E2E で Host 同時実行数が最大
 
 ## 12. 引き継ぎ時の注意
 
-模擬 Host の入力仕様は [contract.rs](src/contract.rs)、証跡の検査は [validator.rs](src/validator.rs)、承認・直列実行・復旧は [run_state.rs](src/run_state.rs) にある。`cargo test --locked` で境界値、試行上限、停止と復旧を確認できる。MCP 経由の承認、再起動後の重複排除、2 回目での合格は `cargo test --locked --test benchmark` で個別に確認できる。
+実機のワーカー管理は [native.rs](src/run_state/native.rs)、通常タスクとの実行順制御は [host.rs](src/host.rs) にある。`cargo test --locked --test mcp` は実機 Host の登録、取消、復旧を確認する。`cargo test --locked --bin khermes run_state::native` は子プロセスで固定の計測結果を返し、GPU を使わずに再試行と停止を確認する。
+
+共通の入力仕様は [contract.rs](src/contract.rs)、証跡の検査は [validator.rs](src/validator.rs)、承認・直列実行・復旧は [run_state.rs](src/run_state.rs) にある。`cargo test --locked` で境界値、試行上限、停止と復旧を確認できる。MCP 経由の承認、再起動後の重複排除、2 回目での合格は `cargo test --locked --test benchmark` で個別に確認できる。
 
 次の実機検証では、承認した commit と実際にビルドしたコードの一致、証跡の保護、Main/Sub の直接アクセス拒否を確認する。模擬 Host は Git オブジェクトを取得せず、証跡の `correct` に固定値 `true` を書き込むため、これらの受入条件は模擬試験だけでは確認できない。

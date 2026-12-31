@@ -25,6 +25,8 @@ impl Task {
 #[derive(Default)]
 struct Queue {
     policy: Policy,
+    benchmarks: Option<crate::run_state::Native>,
+    storage_error: Option<io::Error>,
     tasks:Vec<Task>,
     run: Option<Run>,
     child:Option<Child>
@@ -55,9 +57,31 @@ impl Queue {
             (Some(_),None) if matches!(name,"host_task"|"host_continue")=>return Err("start khermes chat from a project directory"),
             _=>None,
         };
+        let scope=bound.map(|p|p.to_str().ok_or("invalid workspace path")).transpose()?;
+        let persistent=name=="host_benchmark" && ["version","run_id","commit"].iter().any(|k|map.contains_key(*k));
+        let lookup=matches!(name,"host_status"|"host_result"|"host_cancel"|"host_exhaust")
+            && map.len()==1 && args["task_id"].as_str().is_some_and(|id|id.len()==32);
+        if let Some(native)=&mut self.benchmarks {
+            if persistent || lookup {
+                if persistent && self.tasks.iter().any(|t|args["request_id"]==t.request) {
+                    return Err("request_id conflict")
+                }
+                return native.call(req,scope,self.policy.timeout).map_err(|e|{
+                    self.storage_error=Some(e);
+                    "benchmark storage or worker failure"
+                });
+            }
+            if matches!(name,"host_execute"|"host_benchmark"|"host_task"|"host_continue")
+                && args["request_id"].as_str().is_some_and(|id|native.has_request(id)){
+                return Err("request_id conflict")
+            }
+        }
         match name {
             "host_capabilities" if map.is_empty()=>{
                 let mut caps = backend::capabilities();
+                if let Some(native)=&self.benchmarks {
+                    caps["benchmark"]=native.capabilities(scope);
+                }
                 caps["auto_approve"] = json!(self.policy.profiles);
                 caps["host_tasks"] = self.policy.jobs.describe();
                 if let Some(root)=bound {
@@ -145,7 +169,13 @@ impl Queue {
         if let Some(registry)=&mut self.policy.jobs.registry {
             registry.tick(decision.as_deref().map(str::trim));
         }
-        let Some(t)=self.tasks.iter_mut().find(|t|matches!(t.state,"queued"|"awaiting_approval"|"running")) else {return Ok(())};
+        let next=self.tasks.iter_mut().find(|t|matches!(t.state,"queued"|"awaiting_approval"|"running"));
+        if let Some(native)=&mut self.benchmarks {
+            if next.as_ref().is_none_or(|t|t.state=="queued") && native.precedes(next.as_ref().map(|t|t.since)) {
+                return native.tick(decision.as_deref().map(str::trim))
+            }
+        }
+        let Some(t)=next else {return Ok(())};
         match t.state {
             "queued" if matches!(t.approval,"allowlist"|"workspace_policy") => start(t, &mut self.child, &mut self.run)?,
             "queued"=>{
@@ -170,13 +200,12 @@ impl Queue {
             }
             "running"=>{
                 if let Some(status)=self.child.as_mut().unwrap().try_wait()? {
-                    let child=self.child.take().unwrap();
                     t.result=if let Some(run)=self.run.take() {
                         run.result(status.success())
                     } else {
-                        let output=child.stdout.unwrap().take(4096);
-                        serde_json::from_reader(output).unwrap_or(json!({"error":"worker interrupted"}))
+                        fixed_output(self.child.as_mut().unwrap())
                     };
+                    self.child=None;
                     t.transition(if status.success() && t.result.get("error").is_none() {"succeeded"}
                         else if status.code().is_none() {"interrupted"} else {"failed"});
                 } else if t.since.elapsed()>=Duration::from_secs(t.timeout) {
@@ -191,7 +220,7 @@ impl Queue {
     }
 }
 fn start(t: &mut Task, slot: &mut Option<Child>, run: &mut Option<Run>) -> io::Result<()> {
-    let mut cmd = if let Some(job) = &t.job {
+    let cmd = if let Some(job) = &t.job {
         match Run::prepare(job) {
             Ok((work,cmd)) => { *run=Some(work); cmd }
             Err(e) => {
@@ -201,15 +230,33 @@ fn start(t: &mut Task, slot: &mut Option<Child>, run: &mut Option<Run>) -> io::R
             }
         }
     } else {
-        // On Linux keep using the exact running Host binary across rebuilds.
-        #[cfg(target_os="linux")]
-        let mut cmd = Command::new("/proc/self/exe");
-        #[cfg(not(target_os="linux"))]
-        let mut cmd = Command::new(std::env::current_exe()?);
-        cmd.args(["run",&t.profile]).env_clear().current_dir("/")
-            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-        cmd
+        fixed_command(&t.profile)?
     };
+    match spawn(cmd) {
+        Ok(child)=>{*slot=Some(child);t.transition("running")}
+        Err(_)=>{*run=None;t.result=json!({"error":"worker spawn failed"});t.transition("failed")}
+    }
+    Ok(())
+}
+
+
+pub(crate) fn fixed_output(child:&mut Child)->Value {
+    let output=child.stdout.take().unwrap().take(4096);
+    serde_json::from_reader(output).unwrap_or(json!({"error":"worker interrupted"}))
+}
+
+pub(crate) fn fixed_command(profile:&str)->io::Result<Command> {
+    // On Linux keep using the exact running Host binary across rebuilds.
+    #[cfg(target_os="linux")]
+    let mut cmd = Command::new("/proc/self/exe");
+    #[cfg(not(target_os="linux"))]
+    let mut cmd = Command::new(std::env::current_exe()?);
+    cmd.args(["run",profile]).env_clear().current_dir("/")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    Ok(cmd)
+}
+
+pub(crate) fn spawn(mut cmd:Command)->io::Result<Child> {
     cmd.process_group(0).stdin(Stdio::null());
     #[cfg(target_os="linux")]
     {
@@ -223,14 +270,10 @@ fn start(t: &mut Task, slot: &mut Option<Child>, run: &mut Option<Run>) -> io::R
             });
         }
     }
-    match cmd.spawn() {
-        Ok(child)=>{*slot=Some(child);t.transition("running")}
-        Err(_)=>{*run=None;t.result=json!({"error":"worker spawn failed"});t.transition("failed")}
-    }
-    Ok(())
+    cmd.spawn()
 }
 
-fn stop(slot:&mut Option<Child>)->Result<(),&'static str> {
+pub(crate) fn stop(slot:&mut Option<Child>)->Result<(),&'static str> {
     if let Some(child)=slot {
         // Workers have a private process group including their MCP helper.
         if unsafe {libc::getpgid(child.id() as i32)} == child.id() as i32 {
@@ -252,16 +295,18 @@ pub fn serve(dir:&str, mut policy: Policy)->io::Result<()> {
     policy.profiles.remove("hip-benchmark");
     policy.jobs.validate_paths(std::path::Path::new(dir))?;
     let session=crate::ipc::Session::start(std::path::Path::new(dir))?;
+    let benchmarks=Some(crate::run_state::Native::open(std::path::Path::new(dir),policy.min_gb_s)?);
     let rx=terminal();
     eprintln!("Host ready at {dir} | auto_approve={:?} max_timeout_sec={}", policy.profiles, policy.timeout);
     if policy.jobs.registry.is_some() || !policy.jobs.roots.is_empty() {eprintln!("Host tasks: {}",policy.jobs.describe());}
-    let mut queue=Queue { policy, tasks: Vec::new(), child: None, run: None };
+    let mut queue=Queue { policy, benchmarks, tasks:Vec::new(), child:None, run:None, storage_error:None };
     loop {
         let decision=match rx.try_recv(){
             Ok(s)=>Some(s),Err(mpsc::TryRecvError::Empty)=>None,Err(_)=>break
         };
         queue.tick(decision)?;
         session.poll(|req|queue.call(&req).unwrap_or_else(|e|json!({"error":e})))?;
+        if let Some(e)=queue.storage_error.take(){return Err(e)}
         thread::sleep(Duration::from_millis(10));
     }
     Ok(())
