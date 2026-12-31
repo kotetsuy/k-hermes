@@ -34,6 +34,11 @@ fn main() -> io::Result<()> {
         ["sandbox-check",dir] => return executor::check(std::path::Path::new(dir)),
         ["workspace-mcp",dir] => return executor::serve(std::path::Path::new(dir)),
         ["agent", dir, prompt] => return agent::run(dir, prompt, false),
+        ["develop", rest @ ..] => {
+            use std::os::unix::process::CommandExt;
+            return Err(std::process::Command::new("python3")
+                .args(["-I", "-c", include_str!("develop.py")]).args(rest).exec());
+        }
         ["team", dir, prompt] => return agent::run(dir, prompt, true),
         ["agent-mcp", dir, receipt] => return agent::serve(dir, receipt),
         ["codex-check"] => println!("{}", codex::check(None)?),
@@ -72,7 +77,7 @@ fn main() -> io::Result<()> {
             }
         }
         _ => return Err(io::Error::other(
-            "khermes build-info | mock-host DIR PROFILE.json | mock-mcp DIR | [chat [DIR]] | sandbox-check DIR | team DIR PROMPT | agent DIR PROMPT | codex-check | codex-benchmark DIR REQUEST_ID | capabilities | run cpu-smoke|hip-benchmark|metal-copy | host [DIR [--auto-approve PROFILES | --config FILE]] | mcp DIR [--main-only] | call DIR TOOL JSON"
+            "khermes build-info | mock-host DIR PROFILE.json | mock-mcp DIR | [chat [DIR]] | sandbox-check DIR | develop GOAL FILE... [--context FILE] [--gpu] | team DIR PROMPT | agent DIR PROMPT | codex-check | codex-benchmark DIR REQUEST_ID | capabilities | run cpu-smoke|hip-benchmark|metal-copy | host [DIR [--auto-approve PROFILES | --config FILE]] | mcp DIR [--main-only] | call DIR TOOL JSON"
         )),
     }
     Ok(())

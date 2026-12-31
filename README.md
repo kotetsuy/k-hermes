@@ -264,6 +264,30 @@ test -e khermes.toml || cp khermes.example.toml khermes.toml
 ./target/release/khermes call "$PWD/.khermes-ipc" host_capabilities '{}'
 ```
 
+## Main と最大8体の Sub で開発し、自動検証する
+
+K-Hermes のリポジトリ直下で使う。Python 3.9 以降、Git のコミット設定、ログイン済みの Codex CLI、Rust と Cargo の依存関係が必要。最初に `cargo build --release --locked` を実行する。
+
+```sh
+./target/release/khermes develop \
+  'Request::valid のコミット形式判定を pub fn valid_commit(s: &str) -> bool に切り出す。テストは #[path="../src/contract.rs"] mod contract; で読み込み、大文字を拒否することを確認する' \
+  src/contract.rs tests/commit_format.rs
+```
+
+- 担当ファイルは `src/` と `tests/` の Rust ファイルを合計1〜8件指定する。既存ディレクトリへの新規作成も可能。参照専用ファイルは `--context src/validator.rs` のように追加する。
+- 起点は実行時の HEAD。未コミットの変更は含めない。依頼と指定ファイルの全文を Codex に送るため、秘密情報は含めない。Main が分担と共通仕様を決めた後、ファイルごとに独立した `codex exec` を並列起動する。モデル利用は Main 1回と Sub の数だけ発生する。シェルと再委任は無効で、Host MCP は登録しない。
+- 全員の回答が揃い、置換箇所を一意に特定できた場合に限り、Main 側の処理が専用 worktree に統合してコミットする。Codex の読み取り専用プロファイルにビルド出力先の書き込み権限を加え、`cargo test --locked --offline` を実行する。失敗時は後続を中止する。生成コードはレビューし、信頼できるリポジトリで使う。
+- 実機まで進める場合は起動時に `--gpu` を追加する。テスト合格後、別の端末から下記の差分を確認し、完全な統合コミット ID を入力する。新しい出力先でサンドボックス外のリリースビルドを行い、一時 Host で macOS は Metal、Linux は HIP を試験する。Host の承認は別途必要。証跡と再起動後の重複抑止も検査する。
+- 起動時に表示する実行ディレクトリに `main/`、各 `sub-*/` の回答とログ、`test.log`、`report.json` を保存する。ログにはソースが含まれる。統合先は detached HEAD で、元のブランチへのマージや push は行わない。
+
+```sh
+RUN=target/develop-xxxxxxxx  # 表示された実行ディレクトリ
+git -C "$RUN/integration" show HEAD
+./target/release/khermes develop --check "$RUN"
+```
+
+`--check` は実行時の判定と統合ツリーの現在の状態を照合する。コミットが変わった場合やソースに変更がある場合は失敗する。取り込む場合は確認したコミットを `git merge --ff-only <完全なコミットID>` で反映する。不要になった作業ツリーは `git worktree remove "$RUN/integration"` で外せる。開発機能のオフライン回帰テストは `python3 -B tests/develop.py` で実行する。
+
 ## Main と Sub 2 個で実機試験を計画する
 
 起動中の Host とログイン済みの Codex CLI を使う。端末 A で Host を起動し、端末 B から次のコマンドを実行する。Host の起動手順は次節を参照。現状の `team` は計画時に GPU 試験として HIP だけを案内する。次の例は Linux 用。macOS で Metal を測る場合は次節の `agent` を使う。
