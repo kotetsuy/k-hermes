@@ -24,6 +24,8 @@ class Development(unittest.TestCase):
         self.source = self.tree / "src/a.rs"
         self.source.write_text("fn a() {}\n")
         dev.git(self.tree, "init", "-q")
+        dev.git(self.tree, "config", "user.name", "Test")
+        dev.git(self.tree, "config", "user.email", "test@example.org")
         dev.git(self.tree, "add", ".")
         self.commit = self.save()
 
@@ -51,18 +53,46 @@ class Development(unittest.TestCase):
             if name == "main":
                 return {"assignments": args.files}
             barrier.wait()
-            return {"edits": [{"before": "", "after": name}]}
+            if name == "draft":
+                return dict(message=f"API {run.name}", edits=[dict(before="", after=run.name)])
+            self.assertIn("API sub-8", prompt)
+            self.assertIn("+sub-1", prompt)
+            edits = [dict(before="sub-1", after="revised")] if run.name == "sub-1" else []
+            return dict(message="checked", edits=edits)
 
         with patch.object(dev, "ask", answer):
-            changes = dev.develop(self.run_dir, self.tree, args)
-        self.assertEqual(list(changes.values()), [f"sub-{i+1}" for i in range(8)])
+            heads = dev.develop(self.run_dir, self.tree, args)
+        dev.snapshot(self.tree, self.commit)
+        self.assertEqual(len(set(heads)), 8)
+        for i, head in enumerate(heads):
+            tree = self.run_dir / f"sub-{i+1}" / "worktree"
+            dev.snapshot(tree, head)
+            self.assertEqual(dev.git(tree, "diff", "--name-only", self.commit, head), args.files[i])
+        board = dev.Board(self.run_dir)
+        self.assertEqual(len(board.read("ready")), 8)
+        with self.assertRaises(ValueError):
+            dev.integrate(self.tree, self.commit, args.files, heads[::-1])
+        result = dev.integrate(self.tree, self.commit, args.files, heads)
+        dev.snapshot(self.tree, result)
+        self.assertEqual((self.tree / args.files[0]).read_text(), "revised")
+
+    def test_single_worker(self):
+        args = SimpleNamespace(goal="test", files=["src/a.rs"], context=[])
+        replies = [{"assignments": args.files}, dict(message="ok", edits=[dict(before="a", after="b")])]
+        with patch.object(dev, "ask", side_effect=replies) as ask:
+            heads = dev.develop(self.run_dir, self.tree, args)
+        self.assertEqual(ask.call_count, 2)
+        dev.integrate(self.tree, self.commit, args.files, heads)
+        self.assertEqual(self.source.read_text(), "fn b() {}\n")
 
     def test_worker_failure_no_partial_write(self):
         args = SimpleNamespace(goal="test", files=["src/a.rs", "src/b.rs"], context=[])
-        replies = [{"assignments": args.files}, {"edits": []}, {"edits": []}]
+        replies = [{"assignments": args.files}, dict(message="bad", edits=[]), dict(message="bad", edits=[])]
         with patch.object(dev, "ask", side_effect=replies), self.assertRaises(ValueError):
             dev.develop(self.run_dir, self.tree, args)
         dev.snapshot(self.tree, self.commit)
+        self.assertEqual(len(dev.Board(self.run_dir).read("failed")), 2)
+        self.assertFalse(dev.Board(self.run_dir).read("ready"))
 
     def test_failed_test_stops_gpu(self):
         # Keep Git checks real while replacing the test subprocess.

@@ -275,18 +275,21 @@ K-Hermes のリポジトリ直下で使う。Python 3.9 以降、Git のコミ�
 ```
 
 - 担当ファイルは `src/` と `tests/` の Rust ファイルを合計1〜8件指定する。既存ディレクトリへの新規作成も可能。参照専用ファイルは `--context src/validator.rs` のように追加する。
-- 起点は実行時の HEAD。未コミットの変更は含めない。依頼と指定ファイルの全文を Codex に送るため、秘密情報は含めない。Main が分担と共通仕様を決めた後、ファイルごとに独立した `codex exec` を並列起動する。モデル利用は Main 1回と Sub の数だけ発生する。シェルと再委任は無効で、Host MCP は登録しない。
-- 全員の回答が揃い、置換箇所を一意に特定できた場合に限り、Main 側の処理が専用 worktree に統合してコミットする。Codex の読み取り専用プロファイルにビルド出力先の書き込み権限を加え、`cargo test --locked --offline` を実行する。失敗時は後続を中止する。生成コードはレビューし、信頼できるリポジトリで使う。
+- 起点は実行時の HEAD。未コミットの変更は含めない。依頼と指定ファイルの全文を Codex に送るため、秘密情報は含めない。Main が分担と共通仕様を決めた後、ファイルごとに独立した `codex exec` を並列起動する。Sub ごとに同じ HEAD から専用の Git worktree を作る。シェルと再委任は無効で、Host MCP は登録しない。
+- Main 側が各 Sub の回答を担当ファイルに適用し、差分と申し送りを実行ごとの SQLite 共有ボードに記録する。2体以上の場合は全員の初稿が揃った時点で、同じ投稿一覧を各 Sub に渡す。各 Sub は他の変更との整合性を見て、自分の担当だけを1回修正できる。モデル呼び出しは Main 1回と各 Sub 2回（単独の場合は1回）。随時のチャットや再割り当ては行わない。
+- 各 Sub の確定版を個別にコミットし、全員が成功したら Main 側が親コミットと担当範囲を検査する。統合用 worktree で `git cherry-pick --no-commit` により1コミットにまとめ、各ファイルが担当者の確定版と一致することを確認する。Codex の読み取り専用プロファイルにビルド出力先の書き込み権限を加え、`cargo test --locked --offline` を実行する。失敗時は後続を中止する。生成コードはレビューし、信頼できるリポジトリで使う。
 - 実機まで進める場合は起動時に `--gpu` を追加する。テスト合格後、別の端末から下記の差分を確認し、完全な統合コミット ID を入力する。新しい出力先でサンドボックス外のリリースビルドを行い、一時 Host で macOS は Metal、Linux は HIP を試験する。Host の承認は別途必要。証跡と再起動後の重複抑止も検査する。
 - 起動時に表示する実行ディレクトリに `main/`、各 `sub-*/` の回答とログ、`test.log`、`report.json` を保存する。ログにはソースが含まれる。統合先は detached HEAD で、元のブランチへのマージや push は行わない。
 
 ```sh
 RUN=target/develop-xxxxxxxx  # 表示された実行ディレクトリ
+./target/release/khermes develop --board "$RUN"  # 実行中も照会可能
+git -C "$RUN/sub-1/worktree" show HEAD
 git -C "$RUN/integration" show HEAD
 ./target/release/khermes develop --check "$RUN"
 ```
 
-`--check` は実行時の判定と統合ツリーの現在の状態を照合する。コミットが変わった場合やソースに変更がある場合は失敗する。取り込む場合は確認したコミットを `git merge --ff-only <完全なコミットID>` で反映する。不要になった作業ツリーは `git worktree remove "$RUN/integration"` で外せる。開発機能のオフライン回帰テストは `python3 -B tests/develop.py` で実行する。
+`--check` は実行時の判定と統合ツリーの現在の状態を照合する。コミットが変わった場合やソースに変更がある場合は失敗する。取り込む場合は確認したコミットを `git merge --ff-only <完全なコミットID>` で反映する。ボードは `board.sqlite3` に保存し、`--board` で時系列の JSON Lines として表示する。`draft` は初稿と申し送り、`ready` は確定版、`testing` は統合後の検証開始、`passed` と `failed` は当時の結果を表す。実行後に作業ツリーが不要になったら、差分を確認してから `for wt in "$RUN"/sub-*/worktree "$RUN/integration"; do git worktree remove "$wt"; done` で外せる。開発機能のオフライン回帰テストは `python3 -B tests/develop.py` で実行する。
 
 ## Main と Sub 2 個で実機試験を計画する
 
