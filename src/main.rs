@@ -14,6 +14,7 @@ mod run_state;
 mod validator;
 mod ipc;
 mod protocol;
+mod provenance;
 
 use std::io;
 
@@ -37,13 +38,9 @@ fn main() -> io::Result<()> {
         ["codex-check"] => println!("{}", codex::check(None)?),
         ["codex-benchmark", dir, request] => println!("{}", codex::check(Some((dir, request)))?),
         ["capabilities"] => println!("{}", backend::capabilities()),
-        ["run", profile] => match backend::execute(profile) {
-            Ok(result) => println!("{result}"),
-            Err(error) => {
-                println!("{}", serde_json::json!({"error": error}));
-                std::process::exit(1)
-            }
-        },
+        ["build-info"] => println!("{}",serde_json::json!(provenance::Build::current()?)),
+        ["run",profile] => print_worker(backend::execute(profile)),
+        ["run-verified",profile,commit,sha256] => print_worker(provenance::run(profile,commit,sha256)),
         ["mock-host", dir, profile] => return run_state::serve(dir, profile),
         ["mock-mcp", dir] => return protocol::dispatch(contract::tools(), |params| {
             let req=serde_json::json!({"name":params["name"],"arguments":params["arguments"],"mock":true});
@@ -71,10 +68,20 @@ fn main() -> io::Result<()> {
             }
         }
         _ => return Err(io::Error::other(
-            "khermes mock-host DIR PROFILE.json | mock-mcp DIR | [chat [DIR]] | sandbox-check DIR | team DIR PROMPT | agent DIR PROMPT | codex-check | codex-benchmark DIR REQUEST_ID | capabilities | run cpu-smoke|hip-benchmark|metal-copy | host [DIR [--auto-approve PROFILES | --config FILE]] | mcp DIR | call DIR TOOL JSON"
+            "khermes build-info | mock-host DIR PROFILE.json | mock-mcp DIR | [chat [DIR]] | sandbox-check DIR | team DIR PROMPT | agent DIR PROMPT | codex-check | codex-benchmark DIR REQUEST_ID | capabilities | run cpu-smoke|hip-benchmark|metal-copy | host [DIR [--auto-approve PROFILES | --config FILE]] | mcp DIR | call DIR TOOL JSON"
         )),
     }
     Ok(())
+}
+
+fn print_worker(result:Result<serde_json::Value,String>) {
+    match result {
+        Ok(v)=>println!("{v}"),
+        Err(error)=>{
+            println!("{}",serde_json::json!({"error":error}));
+            std::process::exit(1)
+        }
+    }
 }
 
 fn chat(dir:&str) -> io::Result<()> {

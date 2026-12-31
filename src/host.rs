@@ -230,7 +230,7 @@ fn start(t: &mut Task, slot: &mut Option<Child>, run: &mut Option<Run>) -> io::R
             }
         }
     } else {
-        fixed_command(&t.profile)?
+        fixed_command(&t.profile,None)?
     };
     match spawn(cmd) {
         Ok(child)=>{*slot=Some(child);t.transition("running")}
@@ -245,13 +245,18 @@ pub(crate) fn fixed_output(child:&mut Child)->Value {
     serde_json::from_reader(output).unwrap_or(json!({"error":"worker interrupted"}))
 }
 
-pub(crate) fn fixed_command(profile:&str)->io::Result<Command> {
+pub(crate) fn fixed_command(profile:&str,build:Option<&crate::provenance::Build>)->io::Result<Command> {
     // On Linux keep using the exact running Host binary across rebuilds.
     #[cfg(target_os="linux")]
     let mut cmd = Command::new("/proc/self/exe");
     #[cfg(not(target_os="linux"))]
     let mut cmd = Command::new(std::env::current_exe()?);
-    cmd.args(["run",profile]).env_clear().current_dir("/")
+    if let Some(build)=build {
+        cmd.args(["run-verified",profile,&build.commit,&build.sha256]);
+    } else {
+        cmd.args(["run",profile]);
+    }
+    cmd.env_clear().current_dir("/")
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     Ok(cmd)
 }

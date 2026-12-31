@@ -1,7 +1,7 @@
 # K-Hermes — HANDOFF
 
 更新日: 2026-12-31
-状態: 実機の固定試験と模擬 Host で試行管理を共通化。実機 GPU を使う両 OS の受入検証と commit の照合が残っている。
+状態: 実機の固定試験と模擬 Host で試行管理を共通化。履歴付き実機試験では承認した commit と実行ファイルの SHA-256 を照合する。
 
 ## 現在の実装と設計案の違い
 
@@ -255,4 +255,4 @@ PoC 完了には上記に加え、両OSの E2E で Host 同時実行数が最大
 
 共通の入力仕様は [contract.rs](src/contract.rs)、証跡の検査は [validator.rs](src/validator.rs)、承認・直列実行・復旧は [run_state.rs](src/run_state.rs) にある。`cargo test --locked` で境界値、試行上限、停止と復旧を確認できる。MCP 経由の承認、再起動後の重複排除、2 回目での合格は `cargo test --locked --test benchmark` で個別に確認できる。
 
-次の実機検証では、承認した commit と実際にビルドしたコードの一致、証跡の保護、Main/Sub の直接アクセス拒否を確認する。模擬 Host は Git オブジェクトを取得せず、証跡の `correct` に固定値 `true` を書き込むため、これらの受入条件は模擬試験だけでは確認できない。
+[実機試験](tests/gpu_acceptance.py) では HEAD とバイナリの SHA-256 を独立に照合する。ビルド入力の確認は [build.rs](build.rs)、ワーカーの照合は [provenance.rs](src/provenance.rs) を参照。証跡の保護と Main/Sub の直接アクセス拒否は別途検証する。模擬 Host は Git オブジェクトを取得せず、証跡の `correct` に固定値 `true` を書き込むため、これらの受入条件は模擬試験だけでは確認できない。

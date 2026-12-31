@@ -14,7 +14,7 @@ fn tools(bound:bool) -> Value {
     for (name,desc,profile) in [
         ("host_capabilities","Check OS and device access",None),
         ("host_execute","Queue a fixed CPU checksum test",Some("cpu-smoke")),
-        ("host_benchmark","Queue a fixed GPU test. Include version, run_id, commit and timeout_sec for persistent manually approved attempts. Commit is a label only. Only run_state accepted passes.",Some(if cfg!(target_os="macos") {"metal-copy"} else {"hip-benchmark"})),
+        ("host_benchmark","Queue a fixed GPU test. Include version, run_id, commit and timeout_sec for persistent manually approved attempts. Use host_capabilities.benchmark.build.commit for the K-Hermes binary. Verify run_state accepted, commit_verified and latest_commit.",Some(if cfg!(target_os="macos") {"metal-copy"} else {"hip-benchmark"})),
         ("host_exhaust","Stop a retryable benchmark using its latest task_id",None),
         ("host_status","Read a task state and result",None),
         ("host_result","Read the final report and command status by task_id",None),

@@ -60,18 +60,39 @@ fn host_mcp_roundtrip(){
     }
     // A persistent benchmark and ordinary jobs share a single approval/execution slot.
     let profile=if cfg!(target_os="macos") {"metal-copy"} else {"hip-benchmark"};
+    let build=tool("host_capabilities",json!({}))["benchmark"]["build"].clone();
+    let commit=env!("KH_BUILD_COMMIT");
     let request=json!({"version":1,"run_id":"native","request_id":"gpu1","profile":profile,
-        "timeout_sec":10,"commit":"a".repeat(40)});
+        "timeout_sec":10,"commit":if commit.is_empty() {"a".repeat(40)}else{commit.to_owned()}});
     let mut partial=request.clone();
     partial.as_object_mut().unwrap().remove("commit");
     assert!(tool("host_benchmark",partial)["error"].is_string());
     let gpu=tool("host_benchmark",request.clone());
+    if commit.is_empty() {
+        assert!(build.is_null());
+        assert_eq!(gpu["error"],"unverified_build");
+        drop(input);
+        drop(terminal);
+        assert!(mcp.wait().unwrap().success());
+        assert!(host.wait().unwrap().success());
+        fs::remove_dir(dir).unwrap();
+        return
+    }
+    assert_eq!(build["commit"],commit);
+    assert_eq!(build["sha256"].as_str().unwrap().len(),64);
+    let mut wrong=request.clone();
+    wrong["request_id"]=json!("wrong");
+    wrong["commit"]=json!("0".repeat(40));
+    assert_eq!(tool("host_benchmark",wrong)["error"],"commit_mismatch");
     assert_eq!(gpu["backend"],"native");
     assert_eq!(gpu["approval"],"manual");
     let task=json!({"task_id":gpu["task_id"]});
     let cpu=tool("host_execute",json!({"request_id":"cpu3","profile":"cpu-smoke"}));
     let cpu_task=json!({"task_id":cpu["task_id"]});
-    assert_eq!(tool("host_status",task.clone())["state"],"awaiting_approval");
+    let pending=tool("host_status",task.clone());
+    assert_eq!(pending["state"],"awaiting_approval");
+    assert_eq!(pending["build"],build);
+    assert_eq!(pending["commit_verified"],false);
     assert_eq!(tool("host_status",cpu_task.clone())["state"],"queued");
     assert_eq!(tool("host_cancel",task)["run_state"],"cancelled");
     let mut next=request.clone();
@@ -96,4 +117,29 @@ fn host_mcp_roundtrip(){
     assert!(mcp.wait().unwrap().success());
     assert!(restarted.wait().unwrap().success());
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn worker_checks_its_own_executable_before_running() {
+    let commit=env!("KH_BUILD_COMMIT");
+    let info=Command::new(BIN).arg("build-info").output().unwrap();
+    let run=|sha:&str,hash:&str| {
+        let out=Command::new(BIN).args(["run-verified","cpu-smoke",sha,hash]).output().unwrap();
+        let v:Value=serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.success(),v.get("error").is_none());
+        v
+    };
+    if commit.is_empty() {
+        assert!(!info.status.success());
+        assert_eq!(run(&"0".repeat(40),&"0".repeat(64))["error"],"unverified_build");
+        return
+    }
+    let build:Value=serde_json::from_slice(&info.stdout).unwrap();
+    assert_eq!(build["commit"],commit);
+    let hash=build["sha256"].as_str().unwrap();
+    assert_eq!(run(commit,&"0".repeat(64))["error"],"binary_mismatch");
+    assert_eq!(run(&"0".repeat(40),hash)["error"],"binary_mismatch");
+    let ok=run(commit,hash);
+    assert_eq!(ok["sum"],500000500000u64);
+    assert_eq!(ok["build"],build);
 }

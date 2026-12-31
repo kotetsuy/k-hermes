@@ -68,7 +68,18 @@ if [ "$(uname -s)" = Linux ]; then PROFILE=hip-benchmark; fi
 - 端末 B で `"$KH" call "$DIR" host_status '{"task_id":"取得したID"}'` を実行する。合否は `run_state`、速度は `result.actual`、統計は `host_capabilities` の `benchmark.stats` で確認する。
 - 下限未達で `retryable` になった場合だけ、同じ run・条件で新しい commit と request_id を指定して再依頼できる。初回を含め最大 3 回。修正を打ち切る場合は最新の task_id で `host_exhaust` を呼ぶ。取消は `host_cancel` を使う。
 - 保存先は `DIR/native-runs/<run_id>/state.json` と各試行の `<task_id>/benchmark.json`。模擬用の `runs` とは別に最大 1024 run を保持する。再起動で未完了の試行は `interrupted` になり、同じ依頼を送っても自動再実行しない。
-- **commit は申告値**。実行するのは Host に組み込まれた固定試験で、指定した Git オブジェクトの取得やビルドは行わない。結果に `commit_verified=false` を返す。専用 OS ユーザーによる証跡の保護と両 OS での直接アクセス拒否の検証は残っている。
+### 承認対象と実行ファイルの照合
+
+履歴を保存する実機試験の `commit` は **K-Hermes 自体の Git コミット**。Host が別プロジェクトをチェックアウトしたりビルドしたりすることはない。
+
+1. ビルド時に `src/` 以下、`build.rs`、`Cargo.toml`、`Cargo.lock` の内容を Git の HEAD と照合し、一致した場合にコミットを埋め込む。Git のない展開先や入力に差分のあるビルドでは、新規の履歴付き試験を `unverified_build` で拒否する。単発試験と模擬試験は従来どおり使える。
+2. `./target/release/khermes build-info` でコミットと実行ファイルの SHA-256 を確認できる。起動中の Host は `host_capabilities.benchmark.build` に同じ情報を返す。依頼と異なるコミットは登録前に `commit_mismatch` で拒否する。承認時は端末に表示されたコミットと SHA-256 を確認する。
+3. 実行ワーカーは GPU 操作の前に自身のコミットと SHA-256 を再確認する。Host は返された識別情報を承認記録と照合し、証跡の `conditions.build` に保存する。受入時は `run_state=accepted`、`commit_verified=true`、`latest_task_id` と `latest_commit` の一致を確認する。旧版の結果には遡って検証済みの印を付けない。
+4. 別コミットで再試行するときは再ビルドし、同じ保存先で新しい Host を起動する。ビルド情報は試行ごとに保存する。照合導入前の run から移行する場合は新しい run を使う。
+
+両 OS の `~/k-hermes` で `cargo build --release --locked` の後に `python3 tests/gpu_acceptance.py` を実行すると、別コミットの拒否、実機測定、証跡の照合、再起動後の重複排除を確認できる。結果は `target/gpu-acceptance.*/` に残る。チェックサムには macOS の `/usr/bin/shasum` と Linux の `/usr/bin/sha256sum` を使用する。
+
+この照合はビルド環境と Host を信頼する前提で、署名による配布元の保証や同一ユーザーによる証跡改変の防止は含まない。
 
 ## 起動したフォルダを作業先にする
 

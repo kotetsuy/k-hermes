@@ -133,7 +133,8 @@ impl Run {
             "result":t.validation,"backend":self.contract["backend"],"artifact":t.artifact,"exit_code":t.exit_code,
             "no_fix":self.no_fix});
         if self.contract["backend"] == "native" {
-            view["commit_verified"] = json!(false);
+            view["commit_verified"] = json!(t.validation["commit_verified"] == true);
+            view["build"] = t.approval["build"].clone();
             view["profile"] = json!(t.request.profile);
             view["benchmark"] = self.contract["profile"].clone();
             view["approval"] = json!("manual");
@@ -372,6 +373,13 @@ impl Queue {
     }
 
     fn tick(&mut self, line: Option<&str>) -> io::Result<()> {
+        self.advance(line, None)
+    }
+    fn advance(
+        &mut self,
+        line: Option<&str>,
+        build: Option<&crate::provenance::Build>,
+    ) -> io::Result<()> {
         let Some((id, _)) = self.pending.front() else {
             return Ok(());
         };
@@ -384,13 +392,17 @@ impl Queue {
                 t.state = AwaitingApproval;
                 t.approval =
                     json!({"task_id":t.task_id,"expires_ms":now()+60000,"decision":"pending"});
+                if let Some(build) = build {
+                    t.approval["build"] = json!(build);
+                }
                 eprintln!(
                     "{} benchmark {} | {} | approve {} or deny {} within 60s",
                     self.backend,
                     json!(t.request),
-                    if self.backend == "native" {
+                    if let Some(build) = build {
                         format!(
-                            "fixed worker, commit unverified, {} >= {}",
+                            "binary SHA-256 {}, {} >= {}",
+                            build.sha256,
                             self.profile.metric,
                             self.profile.minimum.unwrap()
                         )

@@ -1,10 +1,11 @@
 use super::*;
-use crate::host;
+use crate::{host, provenance::Build};
 use std::process::Child;
 
 pub struct Native {
     queue: Queue,
     worker: Option<Child>,
+    build: Option<Build>,
 }
 
 pub(super) fn settings(p: &Profile) -> Value {
@@ -24,19 +25,20 @@ impl Native {
             minimum: Some(min),
             maximum: None,
             conditions: json!({"bytes":16777216,"iterations":32,"warmup":1,"unit":"GB/s",
-                "correctness":"full readback","commit_verified":false}),
+                "correctness":"full readback","verification":"commit+sha256-v1"}),
             mock_values: [0.; LIMIT],
             delay_ms: 0,
         };
         Ok(Self {
             queue: Queue::open(base, profile, "native", "native-runs")?,
             worker: None,
+            build: Build::current().ok(),
         })
     }
 
     pub fn capabilities(&self, workspace: Option<&str>) -> Value {
         json!({"profile":settings(&self.queue.profile),"stats":self.queue.stats(workspace),
-            "max_attempts":LIMIT,"approval":"manual","commit_verified":false})
+            "max_attempts":LIMIT,"approval":"manual","build":self.build,"commit_verification_required":true})
     }
 
     pub fn has_request(&self, id: &str) -> bool {
@@ -54,6 +56,16 @@ impl Native {
             };
             if request.timeout_sec > limit || !cfg!(any(target_os = "linux", target_os = "macos")) {
                 return Ok(json!({"error":"benchmark exceeds Host limits or is unsupported"}));
+            }
+            // Replays must remain readable across a Host upgrade, even when the old
+            // request refers to a different binary. submit_in never requeues them.
+            if !self.has_request(&request.request_id) {
+                let Some(build) = &self.build else {
+                    return Ok(json!({"error":"unverified_build"}));
+                };
+                if request.commit != build.commit {
+                    return Ok(json!({"error":"commit_mismatch","host_commit":build.commit}));
+                }
             }
             return self.queue.submit_in(request, workspace);
         }
@@ -81,20 +93,28 @@ impl Native {
     }
 
     pub fn tick(&mut self, line: Option<&str>) -> io::Result<()> {
-        self.tick_with(line, |profile| {
-            host::fixed_command(profile).and_then(host::spawn)
+        self.tick_with(line, |profile, build| {
+            // macOS launches by pathname, which may have been replaced while
+            // waiting for the operator. Check before spawning as well as in the child.
+            if Build::current().as_ref().ok() != Some(build) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "binary_mismatch",
+                ));
+            }
+            host::fixed_command(profile, Some(build)).and_then(host::spawn)
         })
     }
 
     fn tick_with(
         &mut self,
         line: Option<&str>,
-        launch: impl FnOnce(&str) -> io::Result<Child>,
+        launch: impl FnOnce(&str, &Build) -> io::Result<Child>,
     ) -> io::Result<()> {
         let q = &mut self.queue;
         if self.worker.is_none() {
             // tick persists the approved Running state before we start the fixed worker.
-            q.tick(line)?;
+            q.advance(line, self.build.as_ref())?;
             let Some((id, _)) = q.pending.front() else {
                 return Ok(());
             };
@@ -102,10 +122,26 @@ impl Native {
             if run.last().state != Running {
                 return Ok(());
             }
-            match launch(&q.profile.profile) {
+            let task = run.last();
+            let Some(build) = self
+                .build
+                .as_ref()
+                .filter(|b| b.commit == task.request.commit && task.approval["build"] == json!(b))
+            else {
+                run.current().stop(Failed, "approval_build_mismatch");
+                run.persist(&q.root)?;
+                q.pending.pop_front();
+                return Ok(());
+            };
+            match launch(&q.profile.profile, build) {
                 Ok(child) => self.worker = Some(child),
-                Err(_) => {
-                    run.current().stop(Failed, "worker_spawn");
+                Err(e) => {
+                    let reason = if e.kind() == io::ErrorKind::InvalidData {
+                        "binary_mismatch"
+                    } else {
+                        "worker_spawn"
+                    };
+                    run.current().stop(Failed, reason);
                     run.persist(&q.root)?;
                     q.pending.pop_front();
                 }
@@ -146,8 +182,17 @@ fn finish(
     };
     if code.is_none() {
         task.stop(Interrupted, "worker_interrupted");
+    } else if matches!(
+        output["error"].as_str(),
+        Some("unverified_build" | "binary_mismatch")
+    ) {
+        task.stop(Failed, "binary_mismatch");
     } else if code != Some(0) || output.get("error").is_some() {
         task.stop(Failed, "execution");
+    } else if output["build"] != task.approval["build"]
+        || output["build"]["commit"] != task.request.commit
+    {
+        task.stop(Failed, "worker_build_mismatch");
     } else if output["verified"] != true
         || output[bytes] != p.conditions["bytes"]
         || output["iterations"] != p.conditions["iterations"]
@@ -157,12 +202,12 @@ fn finish(
     {
         task.stop(Failed, "invalid_worker_result");
     } else {
-        task.record(
-            root,
-            p,
-            output[&p.metric].clone(),
-            output["verified"] == true,
-        )?;
+        // Keep the binary identity per attempt, so a retry can use a new commit.
+        let mut checked = p.clone();
+        checked.conditions["build"] = output["build"].clone();
+        checked.conditions["commit_verified"] = json!(true);
+        task.record(root, &checked, output[&p.metric].clone(), true)?;
+        task.validation["commit_verified"] = json!(task.validation["check"] == p.metric);
     }
     Ok(())
 }
@@ -183,16 +228,33 @@ mod tests {
             "commit":format!("{n:040x}"),"profile":if cfg!(target_os="macos"){"metal-copy"}else{"hip-benchmark"},"timeout_sec":10}})
     }
 
+    fn test_build(n: u32) -> Build {
+        Build {
+            commit: format!("{n:040x}"),
+            sha256: format!("{n:064x}"),
+        }
+    }
+
     // Exercise the real worker output path without GPU access or a configurable command in production.
     fn fixture(native: &mut Native, n: u32, speed: f64, verified: bool) -> Value {
+        worker_fixture(native, n, speed, verified, test_build(n))
+    }
+    fn worker_fixture(
+        native: &mut Native,
+        n: u32,
+        speed: f64,
+        verified: bool,
+        reported: Build,
+    ) -> Value {
+        native.build = Some(test_build(n));
         let task = native.call(&request(n), None, 10).unwrap();
         let id = task["task_id"].as_str().unwrap();
         native.tick(None).unwrap();
         let metric = &native.queue.profile.metric;
-        let data = json!({"verified":verified,"bytes_per_copy":16777216,"bytes_per_fill":16777216,"iterations":32,(metric):speed});
+        let data = json!({"build":reported,"verified":verified,"bytes_per_copy":16777216,"bytes_per_fill":16777216,"iterations":32,(metric):speed});
         let path = native.queue.root.join("trial/state.json");
         native
-            .tick_with(Some(&format!("approve {id}")), |profile| {
+            .tick_with(Some(&format!("approve {id}")), |profile, _| {
                 assert_eq!(profile, task["profile"]);
                 let state: Value = serde_json::from_str(&ipc::load(&path)?)?;
                 assert_eq!(state["history"][n as usize - 1]["state"], "running");
@@ -218,10 +280,11 @@ mod tests {
         let first = fixture(&mut native, 1, 9.9, true);
         assert_eq!(first["run_state"], "retryable");
         assert_eq!(first["backend"], "native");
-        assert_eq!(first["commit_verified"], false);
+        assert_eq!(first["commit_verified"], true);
         assert!(base.join(first["artifact"].as_str().unwrap()).is_file());
         drop(native);
         let mut changed = Native::open(&base, 9.).unwrap();
+        changed.build = Some(test_build(2));
         assert!(changed.call(&request(2), None, 10).unwrap()["error"].is_string());
         drop(changed);
         let mut native = Native::open(&base, 10.).unwrap();
@@ -250,6 +313,7 @@ mod tests {
                 last = native.call(&stop, None, 10).unwrap();
             }
             assert_eq!(last["run_state"], "exhausted");
+            native.build = Some(test_build(count + 1));
             assert!(native.call(&request(count + 1), None, 10).unwrap()["error"].is_string());
             fs::remove_dir_all(base).unwrap();
         }
@@ -261,11 +325,12 @@ mod tests {
             let base = std::env::temp_dir().join(ipc::nonce().unwrap());
             mkdir(&base).unwrap();
             let mut native = Native::open(&base, 0.).unwrap();
+            native.build = Some(test_build(1));
             let task = native.call(&request(1), None, 10).unwrap();
             let id = task["task_id"].as_str().unwrap();
             native.tick(None).unwrap();
             native
-                .tick_with(Some(&format!("approve {id}")), |_| {
+                .tick_with(Some(&format!("approve {id}")), |_, _| {
                     Command::new("sleep").arg("30").spawn()
                 })
                 .unwrap();
@@ -289,6 +354,49 @@ mod tests {
             );
             fs::remove_dir_all(base).unwrap();
         }
+    }
+
+    #[test]
+    fn changed_approval_and_worker_identity_block_execution() {
+        let base = std::env::temp_dir().join(ipc::nonce().unwrap());
+        mkdir(&base).unwrap();
+        let mut native = Native::open(&base, 0.).unwrap();
+        native.build = None;
+        assert_eq!(
+            native.call(&request(1), None, 10).unwrap()["error"],
+            "unverified_build"
+        );
+        native.build = Some(test_build(2));
+        assert_eq!(
+            native.call(&request(1), None, 10).unwrap()["error"],
+            "commit_mismatch"
+        );
+        assert!(native.queue.pending.is_empty());
+        native.build = Some(test_build(1));
+        let task = native.call(&request(1), None, 10).unwrap();
+        native.tick(None).unwrap();
+        native.build.as_mut().unwrap().sha256 = "0".repeat(64);
+        let id = task["task_id"].as_str().unwrap();
+        native
+            .tick_with(Some(&format!("approve {id}")), |_, _| {
+                panic!("launched mismatched worker")
+            })
+            .unwrap();
+        let stopped = native.call(&request(1), None, 10).unwrap();
+        assert_eq!(stopped["result"]["check"], "approval_build_mismatch");
+        assert_eq!(stopped["commit_verified"], false);
+        fs::remove_dir_all(base).unwrap();
+
+        let base = std::env::temp_dir().join(ipc::nonce().unwrap());
+        mkdir(&base).unwrap();
+        let mut native = Native::open(&base, 0.).unwrap();
+        let mut reported = test_build(1);
+        reported.sha256 = "0".repeat(64);
+        let result = worker_fixture(&mut native, 1, 100., true, reported);
+        assert_eq!(result["run_state"], "blocked");
+        assert_eq!(result["result"]["check"], "worker_build_mismatch");
+        assert!(result["artifact"].is_null());
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
