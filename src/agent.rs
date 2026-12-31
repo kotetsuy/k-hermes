@@ -86,9 +86,10 @@ pub fn verified(task: &Value) -> bool {
 pub fn serve(dir: &str, receipt: &str) -> io::Result<()> {
     let receipt = Path::new(receipt);
     let request = fs::read_to_string(receipt.join("request"))?;
-    protocol::dispatch(tools(), |params| invoke(params, &request, receipt, |req| {
-        ipc::call(Path::new(dir), &req)
-    }))
+    protocol::dispatch(tools(), |params| {
+        crate::isolation::require_main(params)?;
+        invoke(params, &request, receipt, |req| ipc::call(Path::new(dir), &req))
+    })
 }
 
 pub fn run(dir: &str, prompt: &str, team: bool) -> io::Result<()> {

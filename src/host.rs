@@ -150,6 +150,7 @@ impl Queue {
                 let mut task=Task{request:request.into(),id:format!("{:016x}",u64::from_be_bytes(random)),
                     profile:profile.into(),timeout,
                     approval: match &job {
+                        _ if req["manual_only"]==true => "manual",
                         Some(j) if !j.manual => "workspace_policy",
                         None if self.policy.profiles.contains(profile) => "allowlist",
                         _ => "manual",
@@ -337,6 +338,16 @@ mod tests {
         q.call(&json!({"name":"host_execute","arguments":{"request_id":"test","profile":"cpu-smoke"}})).unwrap();
         q.tick(None).unwrap();
         q
+    }
+    #[test]
+    fn unidentified_mcp_never_uses_the_allowlist(){
+        let mut q=Queue::default();
+        q.policy.profiles.insert("cpu-smoke".into());
+        let request=json!({"manual_only":true,"name":"host_execute","arguments":{"request_id":"external","profile":"cpu-smoke"}});
+        assert_eq!(q.call(&request).unwrap()["approval"],"manual");
+        q.tick(None).unwrap();
+        assert_eq!(q.tasks[0].state,"awaiting_approval");
+        assert!(q.child.is_none());
     }
     #[test]
     fn expired_approval_cannot_start(){

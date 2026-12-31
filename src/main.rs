@@ -13,6 +13,7 @@ mod contract;
 mod run_state;
 mod validator;
 mod ipc;
+mod isolation;
 mod protocol;
 mod provenance;
 
@@ -56,8 +57,11 @@ fn main() -> io::Result<()> {
             return host::serve(dir.to_str().unwrap(),policy);
         }
         ["host", dir, options @ ..] => return host::serve(dir, approval::Policy::parse(options)?),
-        ["mcp", dir] => return protocol::serve(dir,None),
-        ["mcp", dir, "--binding", id] => return protocol::serve(dir,Some(id)),
+        ["check-hidden-bridge", dir] => return isolation::check_hidden(std::path::Path::new(dir)),
+        ["mcp", dir] => return protocol::serve(dir,None,false),
+        ["mcp", dir, "--binding", id] => return protocol::serve(dir,Some(id),false),
+        ["mcp", dir, "--main-only"] => return protocol::serve(dir,None,true),
+        ["mcp", dir, "--main-only", "--binding", id] => return protocol::serve(dir,Some(id),true),
         ["call", dir, name, arguments] => {
             let args: serde_json::Value = serde_json::from_str(arguments)?;
             let req = serde_json::json!({"name": name, "arguments": args});
@@ -68,7 +72,7 @@ fn main() -> io::Result<()> {
             }
         }
         _ => return Err(io::Error::other(
-            "khermes build-info | mock-host DIR PROFILE.json | mock-mcp DIR | [chat [DIR]] | sandbox-check DIR | team DIR PROMPT | agent DIR PROMPT | codex-check | codex-benchmark DIR REQUEST_ID | capabilities | run cpu-smoke|hip-benchmark|metal-copy | host [DIR [--auto-approve PROFILES | --config FILE]] | mcp DIR | call DIR TOOL JSON"
+            "khermes build-info | mock-host DIR PROFILE.json | mock-mcp DIR | [chat [DIR]] | sandbox-check DIR | team DIR PROMPT | agent DIR PROMPT | codex-check | codex-benchmark DIR REQUEST_ID | capabilities | run cpu-smoke|hip-benchmark|metal-copy | host [DIR [--auto-approve PROFILES | --config FILE]] | mcp DIR [--main-only] | call DIR TOOL JSON"
         )),
     }
     Ok(())
@@ -87,20 +91,22 @@ fn print_worker(result:Result<serde_json::Value,String>) {
 fn chat(dir:&str) -> io::Result<()> {
     use std::os::unix::process::CommandExt;
     let dir=std::fs::canonicalize(dir)?;
+    let profile=isolation::profile(&dir)?;
+    isolation::preflight(&dir,&profile)?;
     let capabilities=ipc::call(&dir,&serde_json::json!({"name":"host_capabilities","arguments":{}}))?;
     eprintln!("K-Hermes {} | Host: {capabilities}",env!("CARGO_PKG_VERSION"));
     let exe=serde_json::to_string(&std::env::current_exe()?)?;
     let dynamic=capabilities["host_tasks"]["mode"]=="current_directory";
     let args=if dynamic {
         let id=directory::register(&dir)?;
-        serde_json::json!(["mcp",dir,"--binding",id])
-    } else { serde_json::json!(["mcp",dir]) };
-    let instructions="Use khermes for requests about the real Host. Inspect host_capabilities before choosing a workspace. The selected workspace is already the working directory. Do not prepend its name to paths or request a same-named child directory. For free-form Host tasks use host_task, then poll host_status until terminal and report host_result. For a follow-up use host_continue with the last successful task_id. Use unique request_id values. Never claim execution before success. Do not substitute a local shell for Host operations.";
+        serde_json::json!(["mcp",dir,"--main-only","--binding",id])
+    } else { serde_json::json!(["mcp",dir,"--main-only"]) };
+    let instructions="Only the Main thread may call khermes. Subagents must return findings to Main. Use khermes for requests about the real Host. Inspect host_capabilities before choosing a workspace. The selected workspace is already the working directory. Do not prepend its name to paths or request a same-named child directory. For free-form Host tasks use host_task, then poll host_status until terminal and report host_result. For a follow-up use host_continue with the last successful task_id. Use unique request_id values. Never claim execution before success. Do not substitute a local shell for Host operations.";
     let instructions=if dynamic {
         format!("{instructions} This chat is bound to the launch directory. Use host_task for file creation, editing, builds and execution. Omit workspace. Include workspace_write in capabilities for file creation and edits, gpu only as needed. Use paths relative to the launch directory.")
     } else { instructions.to_owned() };
     let mut cmd=std::process::Command::new("codex");
-    cmd.args(["--model","gpt-6.3-astra","--sandbox","read-only",
+    cmd.args(profile).args(["--no-daemon","--model","gpt-6.3-astra","--ask-for-approval","never",
         "-c","agents.max_concurrent_threads_per_session=8",
         "-c","mcp_servers.khermes.required=true"])
         .arg("-c").arg(format!("mcp_servers.khermes.command={exe}"))

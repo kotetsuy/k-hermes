@@ -155,12 +155,20 @@ fn timeout_releases_workspace() {
 fn chat_starts_codex_with_expected_endpoint() {
     let h=Host::new("chat");
     let peer=h.dir.join("codex");
-    fs::write(peer, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+    fs::write(&peer, "#!/bin/sh\nexit 0\n").unwrap();
+    let denied=Command::new(BIN).arg("chat").arg(h.dir.join("ipc"))
+        .env("PATH",&h.dir).output().unwrap();
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("isolation check failed"));
+    fs::write(peer, "#!/bin/sh\nif [ \"$1\" = sandbox ]; then echo bridge-hidden; exit 0; fi\nprintf '%s\\n' \"$@\"\n").unwrap();
     let out=Command::new(BIN).arg("chat").arg(h.dir.join("ipc"))
         .env("PATH",&h.dir).output().unwrap();
     assert!(out.status.success());
     let args=String::from_utf8(out.stdout).unwrap();
-    assert!(args.contains("--sandbox\nread-only"));
+    assert!(!args.contains("--sandbox"));
+    assert!(args.contains("extends=\":read-only\""));
+    assert!(args.contains("=\"deny\""));
+    assert!(args.contains("--main-only"));
     assert!(args.contains("mcp_servers.khermes.command="));
     assert!(args.contains(&h.dir.join("ipc").display().to_string()));
     assert!(args.contains("host_continue"));
@@ -203,6 +211,7 @@ fn global_chat_keeps_each_launch_directory() {
         .replace("allowed_roots = []","allowed_roots = [\"~/projects\"]")).unwrap();
     let peer=home.join("codex");
     fs::write(&peer,r#"#!/bin/sh
+if [ "$1" = sandbox ]; then echo bridge-hidden; exit 0; fi
 for arg in "$@"; do
   case "$arg" in
     mcp_servers.khermes.args=*) echo "${arg#*=}"; exit 0;;
@@ -238,7 +247,8 @@ exit 1
             (3,"host_task",json!({"task":"test","request_id":"x","workspace":"other"})),
         ] {
             writeln!(input,"{}",json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
-                "params":{"name":tool,"arguments":params}})).unwrap();
+                "params":{"name":tool,"arguments":params,"_meta":{"threadId":"main","sessionId":"main",
+                    "x-codex-turn-metadata":{"thread_source":"user","thread_id":"main","session_id":"main"}}}})).unwrap();
         }
         drop(input);
         let out=mcp.wait_with_output().unwrap();

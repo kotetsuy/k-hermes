@@ -60,12 +60,19 @@ fn tools(bound:bool) -> Value {
     json!({"tools":list})
 }
 
-pub fn serve(path:&str, binding:Option<&str>)->io::Result<()> {
+pub fn serve(path:&str, binding:Option<&str>, main_only:bool)->io::Result<()> {
     let list=tools(binding.is_some());
     let names:Vec<_>=list["tools"].as_array().unwrap().iter().map(|t| t["name"].clone()).collect();
     dispatch(list, |params| {
+        let codex = params["_meta"].get("x-codex-turn-metadata").is_some();
+        if main_only || codex {
+            crate::isolation::require_main(params)?;
+        }
         if !names.contains(&params["name"]) {return Err(io::Error::other("unknown MCP tool"));}
         let mut req=json!({"name":params["name"],"arguments":params.get("arguments").cloned().unwrap_or(json!({}))});
+        // Standalone MCP also accepts non-Codex clients. They cannot opt in to
+        // automatic execution by adding an argument to a tool request.
+        if !codex { req["manual_only"]=json!(true); }
         if let Some(id)=binding {
             req["binding"]=json!(id);
             if req["name"]=="host_task" {

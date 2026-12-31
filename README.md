@@ -170,13 +170,24 @@ cd ~/k-hermes
 
 引数なしの `khermes` はインストール済みの共通設定を優先する。共通設定も共通 Host もない場合は従来の `.khermes/bridge` を使う。接続先は Host 側と揃える。通常の Codex CLI に手動で MCP 設定を追加する場合は後述の設定例を参照。既存の `agent` と `team` は固定試験専用。
 
+## Main / Sub からの直接アクセスの制限
+
+引数なしの起動と `khermes chat` では、[Codex の権限プロファイル](https://developers.openai.com/codex/permissions) で読み取り専用の設定を継承し、接続先の通信ディレクトリ全体を読み取り禁止にする。チャット側のシェルは権限昇格を要求できない。Host 端末での承認操作は従来どおり使える。
+
+- 起動時に同じプロファイルを `codex sandbox` に渡し、ディレクトリ内容と `host.session` が見えないことを検査する。保護を確認できないときはチャットを開始しない。Codex CLI 0.180.0 で検証。旧式の `sandbox_mode` 設定との競合や、通信パスに含まれるワイルドカードに注意する。
+- チャットは `mcp DIR --main-only` を使う。Codex が渡すスレッド情報でルートのユーザースレッドと確認できたときだけ Host に転送する。Sub にツール名が表示されても、機能照会を含むすべての呼び出しを拒否する。Sub の調査結果は Main に返してから Main が実機依頼を行う。実行用の `agent-mcp` も同じ検査を行う。
+- 一般の MCP クライアント用の `mcp DIR` は Codex のスレッド情報がない場合も利用できるが、新規タスクの実行は手動承認になる。Codex から Sub の情報が付いた呼び出しは拒否する。CLI の `call` は従来のローカル管理用経路。
+- この検査では Codex と stdio 接続を信頼する。同じ OS ユーザーがサンドボックスの外から直接 IPC を操作したり、独自クライアントでメタデータを作成したりする場合は保護の対象外。手動で MCP だけを登録した場合、チャット起動時のファイル保護は適用されない。
+
+両機の `~/k-hermes` で `cargo build --release --locked` の後、`python3 -B tests/isolation_acceptance.py` を実行すると、一時 Host で起動前検査と MCP の許可・拒否を確認できる。`--live` を付けると Codex の利用量を消費し、Main と Sub が実際に機能照会を行う。GPU 負荷試験は実行しない。
+
 ## 自由な依頼の権限と結果
 
 - `workspace.roots` は絶対パスまたは `~/` で始まるディレクトリの配列。末尾の名前が選択名になる。重複する名前、Host 実行ファイルや通信先を含むディレクトリは使えない。
 - `permissions.workspace_read` は全依頼、`workspace_write` と `gpu` は明示した依頼に適用する。値は `allow`（自動）、`ask`（タスクごとに確認）、`deny`（拒否）。未指定は拒否。固定試験の許可リストは自由な依頼には適用しない。
 - `host_capabilities` の `host_tasks` で作業先と権限を確認する。`host_task` で登録後、`host_status` で進捗を確認し、`host_result` で同じタスクの報告を取得する。`host_cancel` で中断できる。継続時は `host_continue` に成功したタスクの ID、別の request_id と新しい task を指定する。作業先や権限は変更できない。
 - `succeeded` は Codex の正常終了、最終報告の存在、最後のコマンドの終了コード 0 を示す。目標の達成や中間コマンドの成功は報告と成果物で確認する。成果物は Host 側の作業ディレクトリに保存される。結果は最大 4000 文字。コマンドの標準出力・標準エラーはそれぞれ先頭 8192 バイトまでモデルに渡す。
-- 自由な依頼の実行時間上限は `limits.timeout_sec`（最大 3600 秒）。起動中の Host 当たり同時実行 1 件。通信先へアクセスできるクライアントは全員、同じ権限で依頼や結果照会ができる。
+- 自由な依頼の実行時間上限は `limits.timeout_sec`（最大 3600 秒）。起動中の Host 当たり同時実行 1 件。通信ディレクトリへの直接アクセスは信頼できるクライアントに限定する。
 
 ### 実行境界
 
@@ -349,12 +360,12 @@ KH_DIR="$HOME/.khermes-poc"
 ./target/release/khermes call "$KH_DIR" host_status '{"task_id":"TASK_ID"}'
 ```
 
-MCP クライアントには次の設定例を使う。両パスは起動環境に合わせる。設定ファイルは自動変更しない。
+Codex から手動で登録する場合には次の設定例を使う。両パスは起動環境に合わせる。設定ファイルは自動変更しない。
 
 ```toml
 [mcp_servers.khermes]
 command = "/home/USER/k-hermes/target/release/khermes"
-args = ["mcp", "/home/USER/.khermes-poc"]
+args = ["mcp", "/home/USER/.khermes-poc", "--main-only"]
 ```
 
 MCP は stdio の JSON-RPC に対応する。上記の 2 ツールに加え、`host_capabilities`（引数なし）、`host_cancel`（task_id）、`host_benchmark`（request_id と OS 別の profile=hip-benchmark または metal-copy）を提供する。単発試験の timeout_sec は 1〜600 秒、既定値は 30 秒。同じ依頼 ID は同一 Host セッション内で重複排除する。上限は完了分を含め 1024 件。

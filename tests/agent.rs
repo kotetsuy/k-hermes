@@ -38,7 +38,7 @@ if [ "$MODE" = team ]; then
     case "$*" in *"CPU checksum plan"*) ;; *) exit 1;; esac
 fi
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
-    '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"host_cpu_smoke","arguments":{}}}' |
+    '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"host_cpu_smoke","arguments":{},"_meta":{"threadId":"main","sessionId":"main","x-codex-turn-metadata":{"thread_source":"user","thread_id":"main","session_id":"main"}}}}' |
     "$BIN" agent-mcp "$BASE" "$PWD" > response
 grep -q succeeded response
 echo 'CPU test response' > "$answer"
