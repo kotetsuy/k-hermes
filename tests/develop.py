@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+import sys
+import os
 import threading
 import unittest
 from unittest.mock import patch
@@ -154,6 +156,79 @@ class Development(unittest.TestCase):
             dev.verify(self.tree, self.commit, self.run_dir, True)
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][-4:], ["cargo", "test", "--locked", "--offline"])
+
+    def run_development(self, *options, verify=None):
+        def answer(folder, stage, prompt, schema):
+            if stage == "main":
+                return dict(assignments=["implementation", "test"])
+            if stage == "review":
+                return dict(message="review", edits=[])
+            old = "fn a() {}" if folder.name == "sub-1" else ""
+            return dict(message="draft", edits=[dict(before=old, after="fn b() {}")])
+
+        cwd = Path.cwd()
+        try:
+            os.chdir(self.tree)
+            with patch.object(sys, "argv", ["develop", "task", "src/a.rs", "src/b.rs", *options]), \
+                    patch.object(dev, "ask", answer), patch.object(dev, "verify", side_effect=verify):
+                dev.main()
+        finally:
+            os.chdir(cwd)
+        run, = (self.tree / "target").glob("develop-*")
+        return run, json.loads((run / "report.json").read_text())
+
+    def test_cleanup_preserves_commits_and_unrelated_worktrees(self):
+        other = self.run_dir / "unrelated"
+        dev.git(self.tree, "worktree", "add", "--detach", str(other), self.commit)
+        run, report = self.run_development()
+        self.assertEqual(report["cleanup"]["removed"], ["sub-1", "sub-2", "integration"])
+        self.assertEqual(dev.git(self.tree, "worktree", "list", "--porcelain").count("worktree "), 2)
+        self.assertTrue(other.is_dir())
+        self.assertEqual(dev.git(self.tree, "rev-parse", "HEAD"), self.commit)
+        self.assertEqual(dev.git(self.tree, "show", report["ref"] + ":src/b.rs"), "fn b() {}")
+        self.assertEqual(dev.git(self.tree, "rev-parse", dev.archive_ref(run) + "/sub-1"),
+                         report["workers"][0])
+        dev.check(run)
+        dev.git(self.tree, "update-ref", report["ref"], self.commit)
+        with self.assertRaises(ValueError):
+            dev.check(run)
+
+    def test_cleanup_protects_local_files_locks_and_changed_head(self):
+        def modify(tree, commit, run, gpu):
+            first = run / "sub-1/worktree"
+            dev.git(first, "worktree", "lock", str(first))
+            dev.git(run / "sub-2/worktree", "checkout", "--detach", "-q", self.commit)
+            (tree / "target").mkdir()
+            (tree / "target/notes").write_text("keep")
+            exclude = self.tree / ".git/info/exclude"
+            with exclude.open("a") as f:
+                f.write("\n/target/\n")
+        run, report = self.run_development(verify=modify)
+        self.assertEqual(set(report["cleanup"]["kept"]), {"sub-1", "sub-2", "integration"})
+        self.assertEqual((run / "integration/target/notes").read_text(), "keep")
+
+    def test_cleanup_ref_collision_keeps_all_worktrees(self):
+        def reserve(tree, commit, run, gpu):
+            dev.git(tree, "update-ref", dev.archive_ref(run) + "/integration", self.commit)
+        run, report = self.run_development(verify=reserve)
+        self.assertIn("error", report["cleanup"])
+        self.assertTrue((run / "integration").is_dir())
+        self.assertEqual(len(list(run.glob("sub-*/worktree"))), 2)
+
+    def test_keep_worktrees(self):
+        run, report = self.run_development("--keep-worktrees")
+        self.assertNotIn("cleanup", report)
+        self.assertTrue((run / "integration").is_dir())
+        self.assertEqual(len(list(run.glob("sub-*/worktree"))), 2)
+        dev.check(run)
+
+    def test_failed_run_is_preserved(self):
+        with self.assertRaises(ValueError):
+            self.run_development(verify=ValueError("test failed"))
+        run, = (self.tree / "target").glob("develop-*")
+        self.assertTrue((run / "integration").is_dir())
+        self.assertEqual(len(list(run.glob("sub-*/worktree"))), 2)
+        self.assertFalse(dev.git(self.tree, "for-each-ref", "refs/khermes"))
 
     def test_invalidated_report(self):
         report = self.run_dir / "report.json"

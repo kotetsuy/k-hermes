@@ -272,9 +272,7 @@ def integrate(tree, base, files, commits):
     return commit
 
 
-def verify(tree, commit, run, gpu):
-    target = tree / "target"
-    target.mkdir()
+def test_commit(tree, commit, run, target):
     deny = Path.home() / ".local/state/khermes/bridge"
     for p in (target, deny):
         require(not re.search(r'[\x00-\x1f*?\[\]{}]', str(p)), "unsafe sandbox path")
@@ -289,6 +287,12 @@ def verify(tree, commit, run, gpu):
                        stdin=subprocess.DEVNULL, env=env, stdout=log,
                        stderr=subprocess.STDOUT, check=True, timeout=900)
     snapshot(tree, commit)
+
+
+def verify(tree, commit, run, gpu):
+    # Keep disposable build products separate from files in a user's checkout.
+    with tempfile.TemporaryDirectory(dir=run, prefix="test-build-") as build:
+        test_commit(tree, commit, run, Path(build))
     if gpu:
         print("Review changes before running the generated Host outside the sandbox:",
               tree, flush=True)
@@ -308,10 +312,60 @@ def verify(tree, commit, run, gpu):
         snapshot(tree, commit)
 
 
+def archive_ref(run):
+    require(re.fullmatch(r"develop-[a-zA-Z0-9_-]+", run.name), "unexpected run name")
+    return f"refs/khermes/{run.name}"
+
+
+def cleanup(root, run, report):
+    """Archive this run atomically before releasing any linked checkout."""
+    require(run.parent == root / "target" and run.resolve() == run, "unexpected run path")
+    require(report["status"] == "passed", "unverified run")
+    trees = {}
+    for i, commit in enumerate(report["workers"], 1):
+        name = "main-edit" if report["sub_count"] == 0 else f"sub-{i}"
+        trees[name] = (run / name / "worktree", commit)
+    trees["integration"] = (run / "integration", report["commit"])
+    prefix = archive_ref(run)
+    refs = "".join(f"create {prefix}/{name} {commit}\n"
+                   for name, (_, commit) in trees.items())
+    # No overwrites, even if the repository already has a matching run ID.
+    subprocess.run(["git", "update-ref", "--stdin"], cwd=root, input=refs,
+                   text=True, check=True)
+    report["ref"] = prefix + "/integration"
+    result = report["cleanup"] = {"removed": [], "kept": {}}
+    for name, (tree, commit) in trees.items():
+        try:
+            require(tree.resolve() == tree and (tree / ".git").is_file() and
+                    git(tree, "rev-parse", "--show-toplevel") == str(tree),
+                    "worktree moved or replaced")
+            require(git(tree, "rev-parse", "HEAD") == commit and
+                    git(tree, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD",
+                    "HEAD changed or branch checked out")
+            require(not git(tree, "status", "--porcelain", "--ignored",
+                            "--untracked-files=all", "--ignore-submodules=none"),
+                    "local files or changes")
+            git(root, "worktree", "remove", str(tree))
+            result["removed"].append(name)
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+            result["kept"][name] = str(exc)[:300]
+    return result
+
+
 def check(run):
     report = json.loads((run / "report.json").read_text())
     require(report["status"] == "passed", "run did not pass")
-    snapshot(run / "integration", report["commit"])
+    tree = run / "integration"
+    if "ref" in report:
+        ref = archive_ref(run) + "/integration"
+        require(report["ref"] == ref and
+                git(run.parent.parent, "rev-parse", "--verify", ref + "^{commit}") == report["commit"],
+                "archived integration changed")
+    if "integration" not in report.get("cleanup", {}).get("removed", []):
+        require((tree / ".git").exists(), "integration worktree missing")
+        snapshot(tree, report["commit"])
+    else:
+        require("ref" in report and not os.path.lexists(tree), "unexpected integration tree")
     print(json.dumps(report))
 
 
@@ -327,6 +381,8 @@ def main():
     parser.add_argument("files", nargs="*", help="omit for automatic task planning")
     parser.add_argument("--context", action="append", default=[])
     parser.add_argument("--gpu", action="store_true")
+    parser.add_argument("--keep-worktrees", action="store_true",
+                        help="retain all worktrees after successful verification")
     args = parser.parse_args()
     if args.files:
         paths(args.files)
@@ -352,6 +408,13 @@ def main():
         verify(tree, commit, run, args.gpu)
         Board(run).post("main", "passed", commit=commit, gpu=args.gpu)
         report["status"] = "passed"
+        if not args.keep_worktrees:
+            try:
+                cleanup(root, run, report)
+            except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+                # An archive failure must leave all worktrees available for review.
+                report["cleanup"] = {"error": str(exc)[:300]}
+            Board(run).post("main", "cleanup", **report["cleanup"])
     except BaseException as error:
         report.update(status="failed", error=str(error))
         if Board(run).db.exists():

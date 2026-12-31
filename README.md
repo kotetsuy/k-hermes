@@ -294,12 +294,23 @@ K-Hermes のリポジトリ直下で使う。Python 3.9 以降、Git のコミ�
 ```sh
 RUN=target/develop-xxxxxxxx  # 表示された実行ディレクトリ
 ./target/release/khermes develop --board "$RUN"  # 実行中も照会可能
-git -C "$RUN/sub-1/worktree" show HEAD
+# --gpu の承認前または --keep-worktrees を指定した場合
 git -C "$RUN/integration" show HEAD
+# 自動整理後はプロジェクトのルートで実行
+git show "refs/khermes/${RUN##*/}/integration"
 ./target/release/khermes develop --check "$RUN"
 ```
 
-`--check` は実行時の判定と統合ツリーの現在の状態を照合する。コミットが変わった場合やソースに変更がある場合は失敗する。取り込む場合は確認したコミットを `git merge --ff-only <完全なコミットID>` で反映する。ボードは `board.sqlite3` に保存し、`--board` で時系列の JSON Lines として表示する。`draft` は初稿と申し送り、`ready` は確定版、`testing` は統合後の検証開始、`passed` と `failed` は当時の結果を表す。実行後に作業ツリーが不要になったら、単独編集の場合は `git worktree remove "$RUN/main-edit/worktree"` と `git worktree remove "$RUN/integration"` を使う。並列開発の場合は差分を確認してから `for wt in "$RUN"/sub-*/worktree "$RUN/integration"; do git worktree remove "$wt"; done` で外せる。開発機能のオフライン回帰テストは `python3 -B tests/develop.py` で実行する。
+### 検証後の worktree 自動整理
+
+通常チャットと `develop` のどちらでも、指定された検証がすべて合格すると、その実行で作った編集用・統合用 worktree を自動で外す。元のブランチ、過去の実行、他の worktree は変更しない。直接起動で作業ツリーを残す場合は `khermes develop --keep-worktrees '変更内容'` を使う。
+
+- 整理前に全コミットをローカル Git の `refs/khermes/<実行ディレクトリ名>/` 以下に保存する。統合結果は `integration`、各担当は `sub-1` など、単独編集は `main-edit` で参照できる。保存に失敗した場合と試験に失敗した場合はすべての worktree を残す。
+- ロック、ブランチへの切り替え、HEAD の変更、未コミットの変更、未追跡ファイル（無視対象を含む）がある worktree は残す。強制削除は行わない。整理結果は `report.json` と共有ボードの `cleanup` に記録する。ボード、ログ、実機試験の証跡は保持する。
+- `--check` は合格記録と保存した統合コミットを照合する。統合用 worktree を残した場合はその HEAD と作業状態も確認する。取り込む場合は差分を確認してから `git merge --ff-only <完全なコミットID>` を実行する。
+- `--board` は `board.sqlite3` の履歴を時系列の JSON Lines で表示する。`draft` は初稿と申し送り、`ready` は確定版、`testing` は統合後の検証開始、`passed` と `failed` は当時の結果を表す。
+
+開発機能のオフライン回帰テストは `python3 -B tests/develop.py` で実行する。
 
 ## Main と Sub 2 個で実機試験を計画する
 
